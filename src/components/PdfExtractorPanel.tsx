@@ -7,7 +7,6 @@ import {
   Eye,
   FileSpreadsheet,
   Loader2,
-  Play,
   Plus,
   RotateCcw,
   Search,
@@ -20,7 +19,6 @@ import type { OcrQuality, PageExtractState, VoterRow } from "../types.ts";
 import {
   loadPdfFromFile,
   renderPdfPageForOcr,
-  renderPdfThumbnail,
   type LoadedPdfDocument,
 } from "../utils/pdfRenderer.ts";
 import {
@@ -76,10 +74,7 @@ export function PdfExtractorPanel({
   const [fileName, setFileName] = useState("");
   const [fileSizeMb, setFileSizeMb] = useState("");
   const [totalPages, setTotalPages] = useState(0);
-  const [startPage, setStartPage] = useState(1);
-  const [endPage, setEndPage] = useState(10);
   const [quality, setQuality] = useState<OcrQuality>("high");
-  const [appendMode, setAppendMode] = useState(false);
 
   const [isRunning, setIsRunning] = useState(false);
   const [isLoadingFile, setIsLoadingFile] = useState(false);
@@ -160,19 +155,14 @@ export function PdfExtractorPanel({
         setFileName(file.name);
         setFileSizeMb((file.size / (1024 * 1024)).toFixed(2));
         setTotalPages(doc.numPages);
-        setStartPage(1);
-        setEndPage(Math.min(10, doc.numPages));
-
-        const firstThumb = await renderPdfThumbnail(doc, 1, 360);
-        setCurrentThumb(firstThumb);
-        setCurrentThumbPage(1);
+        setIsLoadingFile(false);
+        await runExtractAllPages(doc);
       } catch {
         setErrorMsg(
           "PDF ফাইলটি খোলা যায়নি। ফাইলটি পাসওয়ার্ড-সুরক্ষিত বা নষ্ট হতে পারে।"
         );
         setPdfDoc(null);
         setTotalPages(0);
-      } finally {
         setIsLoadingFile(false);
       }
       return;
@@ -256,10 +246,9 @@ export function PdfExtractorPanel({
     };
   };
 
-  const handleStartExtraction = async () => {
-    if (!pdfDoc || isRunning) return;
-    const from = Math.max(1, Math.min(startPage, totalPages));
-    const to = Math.max(from, Math.min(endPage, totalPages));
+  const runExtractAllPages = async (doc: LoadedPdfDocument) => {
+    const pageCount = doc.numPages;
+    if (!pageCount) return;
 
     setErrorMsg("");
     setStatusMsg("");
@@ -267,7 +256,7 @@ export function PdfExtractorPanel({
     abortRef.current = false;
 
     const initialStates: PageExtractState[] = [];
-    for (let p = from; p <= to; p++) {
+    for (let p = 1; p <= pageCount; p++) {
       initialStates.push({
         pageNumber: p,
         status: "pending",
@@ -278,10 +267,11 @@ export function PdfExtractorPanel({
     }
     setPageStates(initialStates);
 
-    const allRows: VoterRow[] = appendMode ? [...voters] : [];
-    let detectedArea = appendMode ? voterArea : "";
+    const allRows: VoterRow[] = [];
+    let detectedArea = "";
+    let failedCount = 0;
 
-    for (let p = from; p <= to; p++) {
+    for (let p = 1; p <= pageCount; p++) {
       if (abortRef.current) break;
 
       setPageStates((prev) =>
@@ -293,7 +283,7 @@ export function PdfExtractorPanel({
       );
 
       try {
-        const result = await extractSinglePage(pdfDoc, p);
+        const result = await extractSinglePage(doc, p);
         if (!detectedArea && result.area) {
           detectedArea = result.area;
         }
@@ -315,6 +305,7 @@ export function PdfExtractorPanel({
           )
         );
       } catch (err) {
+        failedCount += 1;
         const msg =
           err instanceof Error ? err.message : `পাতা ${p} পড়তে সমস্যা হয়েছে।`;
         setPageStates((prev) =>
@@ -326,6 +317,19 @@ export function PdfExtractorPanel({
     }
 
     setIsRunning(false);
+    if (abortRef.current) {
+      setStatusMsg(
+        `এক্সট্রাক্ট থামানো হয়েছে — ${enToBnDigits(allRows.length)} জন ভোটার পাওয়া গেছে।`
+      );
+    } else if (failedCount > 0) {
+      setStatusMsg(
+        `সব পাতা পড়া শেষ হয়েছে (${enToBnDigits(allRows.length)} জন ভোটার)। ${enToBnDigits(failedCount)}টি পাতায় সমস্যা হয়েছে—পাশের রিট্রাই আইকন চাপুন।`
+      );
+    } else {
+      setStatusMsg(
+        `সবগুলো ${enToBnDigits(pageCount)} পাতা থেকে মোট ${enToBnDigits(allRows.length)} জন ভোটার এক্সট্রাক্ট হয়েছে।`
+      );
+    }
   };
 
   const handleRetryPage = async (pageNumber: number) => {
@@ -379,15 +383,6 @@ export function PdfExtractorPanel({
     } finally {
       setIsRunning(false);
     }
-  };
-
-  const handleNextTenPages = () => {
-    if (!totalPages) return;
-    const nextStart = Math.min(endPage + 1, totalPages);
-    const nextEnd = Math.min(nextStart + 9, totalPages);
-    setStartPage(nextStart);
-    setEndPage(nextEnd);
-    setAppendMode(true);
   };
 
   const openPageViewer = async (pageNumber: number) => {
@@ -571,108 +566,61 @@ export function PdfExtractorPanel({
           </div>
         </div>
 
-        {/* Inline PDF Extraction Controls (only shown when a PDF is loaded) */}
+        {/* Live Automatic PDF Extraction Progress (no start/end page inputs) */}
         {pdfDoc ? (
-          <div className="mt-4 pt-4 border-t border-[#e8ede9] grid grid-cols-1 lg:grid-cols-[1fr_240px] gap-4 items-start">
+          <div className="mt-4 pt-4 border-t border-[#e8ede9] grid grid-cols-1 lg:grid-cols-[1fr_220px] gap-4 items-start">
             <div className="space-y-3">
-              <div className="flex flex-wrap items-end gap-3">
-                <label className="text-xs text-[#3b4740]">
-                  শুরু পাতা
-                  <input
-                    type="number"
-                    min={1}
-                    max={totalPages}
-                    value={startPage}
-                    disabled={isRunning}
-                    onChange={(e) =>
-                      setStartPage(Math.max(1, Number(e.target.value) || 1))
-                    }
-                    className="mt-1 block w-20 px-2.5 py-1.5 rounded-lg border border-[#cfd8d2] text-sm tabular-nums"
-                  />
-                </label>
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2 text-xs text-[#16201a] tabular-nums">
+                  {isRunning ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[#0b6b3a]" />
+                  ) : null}
+                  <span className="font-medium">
+                    {isRunning
+                      ? `সবগুলো পাতা অটোমেটিক এক্সট্রাক্ট হচ্ছে... (${enToBnDigits(donePages)}/${enToBnDigits(totalPages)})`
+                      : `অগ্রগতি: ${enToBnDigits(donePages)}/${enToBnDigits(totalPages)} পাতা`}
+                  </span>
+                </div>
 
-                <label className="text-xs text-[#3b4740]">
-                  শেষ পাতা
-                  <input
-                    type="number"
-                    min={1}
-                    max={totalPages}
-                    value={endPage}
-                    disabled={isRunning}
-                    onChange={(e) =>
-                      setEndPage(Math.max(1, Number(e.target.value) || 1))
-                    }
-                    className="mt-1 block w-20 px-2.5 py-1.5 rounded-lg border border-[#cfd8d2] text-sm tabular-nums"
-                  />
-                </label>
-
-                <label className="text-xs text-[#3b4740]">
-                  স্পষ্টতা
+                <div className="flex flex-wrap items-center gap-2">
                   <select
+                    aria-label="ছবির স্পষ্টতা"
                     value={quality}
                     disabled={isRunning}
                     onChange={(e) => setQuality(e.target.value as OcrQuality)}
-                    className="mt-1 block px-2.5 py-1.5 rounded-lg border border-[#cfd8d2] text-xs bg-white h-[34px]"
+                    className="px-2.5 py-1.5 rounded-lg border border-[#cfd8d2] text-xs bg-white disabled:opacity-50"
                   >
                     <option value="standard">সাধারণ (দ্রুত)</option>
                     <option value="high">উচ্চ (যুক্তাক্ষর স্পষ্ট)</option>
                     <option value="ultra">সর্বোচ্চ (ঝাপসা স্ক্যান)</option>
                   </select>
-                </label>
 
-                {!isRunning ? (
-                  <button
-                    type="button"
-                    onClick={() => void handleStartExtraction()}
-                    className="inline-flex items-center gap-1.5 px-4 h-[34px] rounded-lg bg-[#0b6b3a] text-white text-xs font-medium hover:bg-[#09552e] whitespace-nowrap"
-                  >
-                    <Play className="w-3.5 h-3.5" />
-                    এক্সট্রাক্ট শুরু করুন
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      abortRef.current = true;
-                    }}
-                    className="inline-flex items-center gap-1.5 px-4 h-[34px] rounded-lg bg-[#b91c1c] text-white text-xs font-medium hover:bg-[#991b1b] whitespace-nowrap"
-                  >
-                    <Square className="w-3 h-3" />
-                    থামান
-                  </button>
-                )}
-
-                {totalPages > endPage ? (
-                  <button
-                    type="button"
-                    disabled={isRunning}
-                    onClick={handleNextTenPages}
-                    className="px-3 h-[34px] rounded-lg border border-[#cfd8d2] text-xs font-medium text-[#16201a] hover:bg-[#f4f6f4] disabled:opacity-50 whitespace-nowrap"
-                  >
-                    পরের ১০ পাতা ({enToBnDigits(Math.min(endPage + 1, totalPages))}–
-                    {enToBnDigits(Math.min(endPage + 10, totalPages))})
-                  </button>
-                ) : null}
+                  {isRunning ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        abortRef.current = true;
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#b91c1c] text-white text-xs font-medium hover:bg-[#991b1b] whitespace-nowrap"
+                    >
+                      <Square className="w-3 h-3" />
+                      থামান
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => void runExtractAllPages(pdfDoc)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#cfd8d2] text-xs font-medium text-[#16201a] hover:bg-[#f4f6f4] whitespace-nowrap"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      সব পাতা আবার পড়ুন
+                    </button>
+                  )}
+                </div>
               </div>
 
-              <label className="inline-flex items-center gap-2 text-xs text-[#3b4740] cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={appendMode}
-                  disabled={isRunning}
-                  onChange={(e) => setAppendMode(e.target.checked)}
-                  className="accent-[#0b6b3a]"
-                />
-                আগের ডেটার সাথে নিচে যোগ করুন
-              </label>
-
               {pageStates.length > 0 ? (
-                <div className="space-y-1.5 pt-1">
-                  <div className="text-xs text-[#526058] tabular-nums">
-                    অগ্রগতি: {enToBnDigits(donePages)}/
-                    {enToBnDigits(pageStates.length)} পাতা
-                  </div>
-                  <div className="flex flex-wrap gap-1.5">
+                <div className="flex flex-wrap gap-1.5">
                     {pageStates.map((ps) => (
                       <div
                         key={ps.pageNumber}
@@ -710,7 +658,6 @@ export function PdfExtractorPanel({
                       </div>
                     ))}
                   </div>
-                </div>
               ) : null}
             </div>
 
