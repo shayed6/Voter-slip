@@ -1,0 +1,460 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Hind Siliguri", "Noto Sans Bengali", system-ui, sans-serif;
+  --font-sans: "Noto Sans Bengali", "Hind Siliguri", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+@layer base {
+  html,
+  body {
+    background-color: #f4f6f4;
+    color: #16201a;
+    font-family: "Noto Sans Bengali", "Hind Siliguri", system-ui, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    scroll-behavior: smooth;
+  }
+
+  h1,
+  h2,
+  h3 {
+    font-family: "Hind Siliguri", "Noto Sans Bengali", system-ui, sans-serif;
+    text-wrap: balance;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Printable A4 Voter Slip Pages */
+.a4-pages-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 20px;
+  width: 100%;
+}
+
+.a4-page-frame {
+  width: 100%;
+  max-width: 794px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.a4-page-label {
+  font-size: 11px;
+  color: #526058;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.slip-sheet {
+  --c: #0b6b3a;
+  --m: #b3121b;
+  --fs: 1;
+  --pm: 5mm;
+  --gap-mm: 2.5mm;
+  --cols: 2;
+  --rows: 4;
+  width: 100%;
+  aspect-ratio: 210 / 297;
+  margin: 0 auto;
+  display: grid;
+  grid-template-columns: repeat(var(--cols), minmax(0, 1fr));
+  grid-template-rows: repeat(var(--rows), minmax(0, 1fr));
+  gap: var(--gap-mm);
+  padding: var(--pm);
+  font-size: calc(10px * var(--fs));
+  background: #ffffff;
+  border: 1px solid #d4dcd6;
+  box-shadow: 0 1px 3px rgba(16, 24, 20, 0.06);
+  font-family: "Noto Sans Bengali", "Hind Siliguri", system-ui, sans-serif;
+  overflow: hidden;
+  -webkit-print-color-adjust: exact;
+  print-color-adjust: exact;
+}
+
+.slip-card {
+  position: relative;
+  background: #ffffff;
+  color: #111111;
+  border: 1.5px dashed #444444;
+  padding: 0.38em;
+  break-inside: avoid;
+  page-break-inside: avoid;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  display: grid;
+  grid-template-rows: auto auto 1fr auto auto;
+  grid-template-areas:
+    "hd"
+    "top"
+    "info"
+    "ft"
+    "ap";
+  overflow: hidden;
+}
+
+.slip-sheet.nocut .slip-card {
+  border: 1px solid #bdbdbd;
+}
+
+.slip-card > *:not(.slip-wm) {
+  position: relative;
+  z-index: 1;
+}
+
+.slip-wm {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  overflow: hidden;
+  z-index: 0;
+}
+
+.slip-wm img {
+  width: 55%;
+  height: 70%;
+  object-fit: contain;
+}
+
+.slip-wm span {
+  font-size: 2.8em;
+  font-weight: 700;
+  color: var(--c);
+  transform: rotate(-20deg);
+  white-space: nowrap;
+}
+
+.slip-hd {
+  grid-area: hd;
+  background: var(--c);
+  color: #ffffff;
+  text-align: center;
+  font-weight: 700;
+  font-size: 1.04em;
+  padding: 0.2em 0.35em;
+  line-height: 1.25;
+}
+
+.slip-top {
+  grid-area: top;
+  display: flex;
+  align-items: center;
+  gap: 0.45em;
+  padding: 0.3em 0.15em;
+  min-height: 0;
+}
+
+.slip-ph {
+  grid-area: ph;
+  width: 4.5em;
+  height: 5.2em;
+  object-fit: cover;
+  border: 1px solid var(--c);
+  background: #ecefeb;
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #6b7670;
+  font-size: 0.68em;
+  text-align: center;
+}
+
+.slip-sym {
+  grid-area: sym;
+  width: 4.6em;
+  height: 4.6em;
+  object-fit: contain;
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #6b7670;
+  font-size: 0.68em;
+  text-align: center;
+}
+
+.slip-mid {
+  grid-area: mid;
+  flex: 1;
+  text-align: center;
+  line-height: 1.24;
+  min-width: 0;
+}
+
+.slip-nm {
+  color: var(--c);
+  font-weight: 700;
+  font-size: 1.48em;
+  line-height: 1.18;
+}
+
+.slip-ds {
+  font-size: 0.92em;
+  color: #222222;
+}
+
+.slip-sl {
+  color: var(--m);
+  font-weight: 700;
+  font-size: 1.1em;
+  margin-top: 0.1em;
+}
+
+.slip-sg {
+  font-size: 0.82em;
+  color: #333333;
+}
+
+.slip-info {
+  grid-area: info;
+  border: 1px solid #555555;
+  padding: 0.32em 0.48em;
+  line-height: 1.4;
+  font-size: 0.92em;
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+
+.slip-info-body {
+  display: block;
+}
+
+.slip-info-body::after {
+  content: "";
+  display: block;
+  clear: both;
+}
+
+.slip-qr {
+  float: right;
+  width: 4.6em;
+  height: 4.6em;
+  margin: 0 0 0.2em 0.45em;
+  image-rendering: pixelated;
+}
+
+.slip-ft {
+  grid-area: ft;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.15em 0.4em;
+  background: #e9f0ec;
+  padding: 0.2em 0.4em;
+  margin-top: 0.22em;
+  font-size: 0.84em;
+  font-weight: 500;
+  line-height: 1.25;
+}
+
+.slip-ap {
+  grid-area: ap;
+  text-align: center;
+  font-size: 0.84em;
+  font-weight: 600;
+  color: var(--c);
+  padding-top: 0.16em;
+  line-height: 1.2;
+}
+
+/* Compact density adjustment when 3+ columns or 5+ rows are chosen */
+.slip-sheet.compact .slip-card {
+  padding: 0.28em;
+}
+.slip-sheet.compact .slip-top {
+  gap: 0.3em;
+  padding: 0.2em 0.1em;
+}
+.slip-sheet.compact .slip-ph {
+  width: 3.6em;
+  height: 4.2em;
+}
+.slip-sheet.compact .slip-sym {
+  width: 3.6em;
+  height: 3.6em;
+}
+.slip-sheet.compact .slip-info {
+  padding: 0.24em 0.34em;
+  line-height: 1.32;
+}
+.slip-sheet.compact .slip-nm {
+  font-size: 1.32em;
+}
+
+/* Layout 2: Sidebar */
+.slip-sheet.l2 .slip-card {
+  grid-template-columns: 4.8em 1fr;
+  grid-template-rows: auto auto 1fr auto auto;
+  grid-template-areas:
+    "ph hd"
+    "ph mid"
+    "ph info"
+    "sym ft"
+    "sym ap";
+  gap: 0.15em 0.4em;
+}
+.slip-sheet.l2 .slip-top {
+  display: contents;
+}
+.slip-sheet.l2 .slip-ph {
+  width: 4.6em;
+  height: 5.8em;
+  align-self: start;
+}
+.slip-sheet.l2 .slip-sym {
+  width: 4.4em;
+  height: 3.4em;
+  align-self: center;
+  justify-self: center;
+}
+.slip-sheet.l2.compact .slip-card {
+  grid-template-columns: 3.7em 1fr;
+}
+.slip-sheet.l2.compact .slip-ph {
+  width: 3.5em;
+  height: 4.4em;
+}
+.slip-sheet.l2.compact .slip-sym {
+  width: 3.4em;
+  height: 2.8em;
+}
+
+/* Layout 3: Symbol focus */
+.slip-sheet.l3 .slip-sym {
+  width: 6.2em;
+  height: 6.2em;
+}
+.slip-sheet.l3 .slip-ph {
+  width: 3.4em;
+  height: 4em;
+}
+.slip-sheet.l3 .slip-nm {
+  font-size: 1.38em;
+}
+.slip-sheet.l3.compact .slip-sym {
+  width: 4.4em;
+  height: 4.4em;
+}
+.slip-sheet.l3.compact .slip-ph {
+  width: 2.8em;
+  height: 3.3em;
+}
+
+/* Layout 4: Minimal monochrome-ready */
+.slip-sheet.l4 .slip-card {
+  border: 1px solid #1a1a1a;
+}
+.slip-sheet.l4 .slip-hd {
+  background: #ffffff;
+  color: var(--c);
+  border-bottom: 1.5px solid var(--c);
+}
+.slip-sheet.l4 .slip-ph {
+  border-color: #111111;
+  filter: grayscale(1);
+}
+.slip-sheet.l4 .slip-nm {
+  color: #111111;
+}
+.slip-sheet.l4 .slip-ft {
+  background: #ffffff;
+  border-top: 1px solid #111111;
+}
+
+/* Spacious larger feel for 2 or 4 slips per page */
+.slip-sheet.spacious .slip-info {
+  line-height: 1.55;
+  padding: 0.55em 0.7em;
+}
+.slip-sheet.spacious .slip-top {
+  padding: 0.5em 0.25em;
+  gap: 0.7em;
+}
+
+@media (max-width: 640px) {
+  .slip-sheet {
+    aspect-ratio: auto;
+    min-height: 420px;
+  }
+}
+
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 0;
+  }
+
+  html,
+  body {
+    background: #ffffff !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .print-only-container {
+    display: block !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    border: 0 !important;
+    background: transparent !important;
+    box-shadow: none !important;
+  }
+
+  .a4-pages-wrap {
+    display: block !important;
+    gap: 0 !important;
+  }
+
+  .a4-page-frame {
+    max-width: none !important;
+    width: 210mm !important;
+    height: 297mm !important;
+    gap: 0 !important;
+    break-after: page !important;
+    page-break-after: always !important;
+    overflow: hidden !important;
+  }
+
+  .a4-page-frame:last-child {
+    break-after: auto !important;
+    page-break-after: auto !important;
+  }
+
+  .a4-page-label {
+    display: none !important;
+  }
+
+  .slip-sheet {
+    max-width: none !important;
+    width: 210mm !important;
+    height: 297mm !important;
+    aspect-ratio: auto !important;
+    border: 0 !important;
+    box-shadow: none !important;
+    margin: 0 !important;
+    grid-template-columns: repeat(var(--cols), minmax(0, 1fr)) !important;
+    grid-template-rows: repeat(var(--rows), minmax(0, 1fr)) !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+}

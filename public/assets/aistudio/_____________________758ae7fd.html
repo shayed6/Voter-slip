@@ -1,0 +1,317 @@
+<!DOCTYPE html>
+<html lang="bn">
+<head>
+<meta charset="utf-8">
+<title>ভোটার স্লিপ জেনারেটর</title>
+<meta name="claude:search" content="A Bengali voter slip generator with four slip designs, colour and font controls, selectable voter fields, photo and symbol upload, and Excel or CSV voter list import. Produces printable two-column election campaign slips.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+Bengali:wght@400;600;700&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#f4f6f5;--fg:#1a1a1a;--card:#fff;--bd:#cfd8d3;--g:#0a6b3a;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#121715;--fg:#eee;--card:#1d2420;--bd:#34423b}}
+:root[data-theme="dark"]{--bg:#121715;--fg:#eee;--card:#1d2420;--bd:#34423b}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font-family:"Noto Sans Bengali",system-ui,sans-serif;padding:12px}
+.panel{max-width:900px;margin:0 auto 14px;background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:14px}
+h1{font-size:18px;margin:0 0 10px;color:var(--g)}
+h2{font-size:15px;margin:14px 0 8px;color:var(--g)}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.full{grid-column:1/-1}
+label{font-size:12px;display:block}
+input[type=text],textarea,input[type=number]{width:100%;padding:8px;border:1px solid var(--bd);border-radius:8px;background:var(--bg);color:var(--fg);font:inherit;font-size:14px}
+input[type=color]{width:100%;height:36px;border:1px solid var(--bd);border-radius:8px;background:var(--bg)}
+textarea{min-height:110px}
+button,.up{background:var(--g);color:#fff;border:0;border-radius:999px;padding:9px 16px;font:inherit;font-weight:600;font-size:13px;display:inline-block;cursor:pointer}
+.up input{display:none}
+.up.b{background:#1d4ed8}
+.upc{display:flex;gap:10px;align-items:center;border:1.5px dashed var(--bd);border-radius:12px;padding:10px}
+.upc img,.upc .pv{width:56px;height:56px;object-fit:cover;border-radius:8px;border:1px solid var(--bd);background:var(--bg)}
+.upc b{display:block;font-size:13px;margin-bottom:5px}
+.tabs{display:flex;flex-wrap:wrap;gap:6px}
+.tabs button{background:var(--bg);color:var(--fg);border:1.5px solid var(--bd);border-radius:10px}
+.tabs button.on{border-color:var(--g);background:#dff5e6;color:#0a4a28}
+.chk{display:flex;flex-wrap:wrap;gap:10px 16px}
+.chk label{font-size:13px}
+.hint{font-size:12px;opacity:.75;margin:6px 0 0}
+
+.sheet{--c:#0a6b3a;--m:#b30f1a;--fs:1;--pm:0mm;max-width:794px;margin:0 auto;display:grid;grid-template-columns:1fr 1fr;gap:6px;padding:var(--pm);font-size:calc(9px*var(--fs));background:#fff}
+.slip{background:#fff;color:#111;border:1.5px dashed #444;padding:3px;break-inside:avoid;min-width:0;display:grid;grid-template-areas:"hd" "top" "info" "ft" "ap"}
+.sheet.nocut .slip{border:1px solid #bbb}
+.hd{grid-area:hd;background:var(--c);color:#fff;text-align:center;font-weight:700;font-size:1.1em;padding:2px}
+.top{grid-area:top;display:flex;align-items:center;gap:6px;padding:4px 2px}
+.ph{grid-area:ph;width:5em;height:5.8em;object-fit:cover;border:1px solid var(--c);background:#dde;flex:none}
+.sym{grid-area:sym;width:5.3em;height:5.3em;object-fit:contain;flex:none}
+.mid{grid-area:mid;flex:1;text-align:center;line-height:1.3}
+.nm{color:var(--c);font-weight:700;font-size:1.7em}
+.ds{font-size:1em}
+.sl{color:var(--m);font-weight:700;font-size:1.2em}
+.sg{font-size:.9em}
+.info{grid-area:info;border:1px solid #555;padding:3px 5px;line-height:1.5}
+.ft{grid-area:ft;display:flex;justify-content:space-between;background:#e6f0ea;padding:2px 4px;margin-top:3px;font-size:.9em}
+.ap{grid-area:ap;text-align:center;font-size:.9em;font-weight:600;color:var(--c)}
+.sheet{-webkit-print-color-adjust:exact;print-color-adjust:exact}
+.slip{position:relative}
+.slip>*:not(.wm){position:relative;z-index:1}
+.wm{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;pointer-events:none;overflow:hidden;z-index:0}
+.wm img{width:55%;height:70%;object-fit:contain}
+.wm span{font-size:3.2em;font-weight:700;color:var(--c);transform:rotate(-20deg);white-space:nowrap}
+.qr{float:right;width:4.6em;height:4.6em;margin:0 0 0 4px;image-rendering:pixelated}
+.info::after{content:"";display:block;clear:both}
+/* sidebar */
+.l2 .slip{grid-template-columns:5.6em 1fr;grid-template-areas:"ph hd" "ph mid" "ph info" "sym ft" "sym ap";gap:2px 4px}
+.l2 .top{display:contents}
+.l2 .ph{width:5.4em;height:6.6em}
+/* symbol focus */
+.l3 .sym{width:8em;height:8em}
+.l3 .ph{width:3.6em;height:4.2em}
+.l3 .nm{font-size:1.5em}
+/* minimal */
+.l4 .slip{border:1px solid #111}
+.l4 .hd{background:#fff;color:var(--c);border-bottom:1.5px solid var(--c)}
+.l4 .ph{border-color:#111;filter:grayscale(1)}
+.l4 .nm{color:#111}
+.l4 .ft{background:#fff;border-top:1px solid #111}
+@media (max-width:640px){.sheet{overflow-x:auto}.slip{min-width:290px}}
+@media print{
+ body{background:#fff;padding:0}.panel{display:none}
+ .sheet{max-width:none;gap:4px}
+ @page{size:A4;margin:0}
+}
+</style>
+</head>
+<body>
+<div class="panel">
+<h1>ভোটার স্লিপ জেনারেটর</h1>
+<h2>১. ভোটার তালিকা</h2>
+<label class="up b">তালিকা ফাইল আপলোড (PDF / Excel / CSV / TXT)<input type="file" id="listfile" accept=".pdf,.xlsx,.xls,.csv,.tsv,.txt"></label>
+<p class="hint" id="fmsg">ফাইলের প্রথম সারিতে হেডার (ক্র.নং, ভোটার নং, নাম, পিতা, মাতা, পেশা, জন্ম তারিখ, ঠিকানা) থাকলে নিজে থেকে মিলিয়ে নেবে। হেডার না থাকলে এই ক্রমে কলাম দিন।</p>
+<label style="margin-top:8px">অথবা হাতে লিখুন বা পেস্ট করুন (প্রতি লাইনে একজন, “|” দিয়ে আলাদা)
+<textarea id="list">১ | ১২৩৪৫৬৭৮৯০ | নমুনা নাম | পিতার নাম | মাতার নাম | কৃষক | ০১/০১/১৯৯০ | গ্রাম, ডাকঘর, উপজেলা
+২ | ১২৩৪৫৬৭৮৯১ | আরেকজন | পিতার নাম | মাতার নাম | ব্যবসা | ০১/০১/১৯৮৫ | গ্রাম, ডাকঘর, উপজেলা</textarea></label>
+<div class="grid" style="margin-top:6px"><div><input type="text" id="frf" placeholder="যা খুঁজবেন (ভুল লেখা)"></div><div><input type="text" id="frt" placeholder="যা বসাবেন (সঠিক লেখা)"></div></div>
+<button type="button" id="frb" style="margin-top:6px">সব বদলান</button> <label style="display:inline-block;margin-left:8px"><input type="checkbox" id="frm" checked> পরের PDF-এও প্রয়োগ হবে</label>
+<div id="unk" style="margin-top:8px"></div>
+
+<h2>২. প্রার্থী ও স্লিপের তথ্য</h2>
+<div class="grid">
+<div class="upc"><span class="pv" id="pv1"></span><div><b>প্রার্থীর ছবি</b><label class="up">ছবি আপলোড<input type="file" id="photo" accept="image/*"></label></div></div>
+<div class="upc"><span class="pv" id="pv2"></span><div><b>মার্কা / প্রতীকের ছবি</b><label class="up b">মার্কা আপলোড<input type="file" id="symbol" accept="image/*"></label></div></div>
+<div><label>প্রার্থীর নাম<input type="text" id="cand" value="প্রার্থীর নাম"></label></div>
+<div><label>মার্কা/প্রতীকের নাম<input type="text" id="mark" value="প্রতীক"></label></div>
+<div><label>পদপ্রার্থীর ধরন<input type="text" id="desig" value="সংসদ সদস্য পদপ্রার্থী"></label></div>
+<div><label>নির্বাচনের শিরোনাম<input type="text" id="title" value="জাতীয় সংসদ নির্বাচন"></label></div>
+<div><label>ভোটকেন্দ্রের নাম<input type="text" id="center" value="কেন্দ্রের নাম"></label></div>
+<div><label>ভোটের তারিখ (ঐচ্ছিক)<input type="text" id="date" value="১২ ফেব্রুয়ারি ২০২৬"></label></div>
+<div class="full"><label>স্লোগান<input type="text" id="slogan" value="সৎ, যোগ্য ও জনবান্ধব প্রার্থীকে জয়যুক্ত করুন"></label></div>
+<div class="full"><label>সংক্ষিপ্ত আবেদন<input type="text" id="appeal" value="আপনার মূল্যবান ভোট দিন"></label></div>
+<div class="full"><label>ভোটার এলাকার লেখা<input type="text" id="area" value="ওয়ার্ড নং ও এলাকার নাম"></label></div>
+</div>
+
+<h2>QR কোড ও ওয়াটারমার্ক</h2>
+<div class="grid">
+<div><label>QR কোড<select id="qrm"><option value="off">বন্ধ</option><option value="voter">ভোটারের তথ্য (নাম, ভোটার নং, কেন্দ্র)</option><option value="custom">নিজের লিংক/লেখা</option></select></label></div>
+<div><label>QR-এর লিংক/লেখা (নাম: {নাম}, নং: {নং})<input type="text" id="qrx" placeholder="https://..."></label></div>
+<div><label>ওয়াটারমার্ক<select id="wmt"><option value="off">বন্ধ</option><option value="symbol">মার্কার ছবি</option><option value="photo">প্রার্থীর ছবি</option><option value="custom">আলাদা ছবি</option><option value="text">লেখা</option></select></label></div>
+<div><label>ওয়াটারমার্কের লেখা<input type="text" id="wmx" value=""></label></div>
+<div><label>আলাদা ওয়াটারমার্ক ছবি<input type="file" id="wmf" accept="image/*"></label></div>
+<div><label>ওয়াটারমার্ক গাঢ়ত্ব <span id="wmov">12%</span><input type="range" id="wmo" min="3" max="40" value="12" style="width:100%"></label></div>
+</div>
+
+<h2>স্লিপের ডিজাইন</h2>
+<div class="tabs" id="tabs">
+<button class="on" data-l="1">১. ক্লাসিক</button><button data-l="2">২. সাইডবার</button><button data-l="3">৩. প্রতীক-ফোকাস</button><button data-l="4">৪. মিনিমাল</button>
+</div>
+<div class="grid" style="margin-top:10px">
+<div><label>মূল রং<input type="color" id="c1" value="#0a6b3a"></label></div>
+<div><label>মার্কা-লাইনের রং<input type="color" id="c2" value="#b30f1a"></label></div>
+<div><label>লেখার আকার <span id="fsv">100%</span><input type="range" id="fs" min="70" max="150" value="100" style="width:100%"></label></div>
+<div><label>পেজ মার্জিন (মিমি)<input type="number" id="pm" value="5" min="0" max="30"></label></div>
+</div>
+
+<h2>স্লিপে ভোটারের যে তথ্য থাকবে</h2>
+<div class="chk" id="chk">
+<label><input type="checkbox" data-k="serial" checked> ক্রমিক নং</label>
+<label><input type="checkbox" data-k="no" checked> ভোটার নং</label>
+<label><input type="checkbox" data-k="name" checked> নাম</label>
+<label><input type="checkbox" data-k="father" checked> পিতা</label>
+<label><input type="checkbox" data-k="mother" checked> মাতা</label>
+<label><input type="checkbox" data-k="occ"> পেশা</label>
+<label><input type="checkbox" data-k="dob"> জন্ম তারিখ</label>
+<label><input type="checkbox" data-k="addr" checked> ঠিকানা</label>
+<label><input type="checkbox" data-k="area" checked> ভোটার এলাকা</label>
+<label><input type="checkbox" data-k="cut" checked> কাটার দাগ</label>
+</div>
+<p class="hint">PDF/প্রিন্ট: নিচের স্লিপ দেখে আর্টিফ্যাক্টের Export → PDF ব্যবহার করুন। পেজ মার্জিন ও ডিজাইন বদলালে সাথে সাথে প্রিভিউ বদলাবে।</p>
+</div>
+<div class="sheet l1" id="sheet"></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js"></script>
+<script>
+var imgs={photo:"",symbol:""},layout="1";
+var K8=["serial","no","name","father","mother","occ","dob","addr"],K6=["serial","no","name","father","mother","addr"];
+var HDR=[["father",/পিতা|father/i],["mother",/মাতা|mother/i],["occ",/পেশা|occup|profession/i],["dob",/জন্ম|birth|dob/i],["addr",/ঠিকানা|address/i],["no",/ভোটার\s*নং|ভোটার\s*নম্বর|voter|\bid\b|nid/i],["serial",/ক্র|সিরিয়াল|serial|sl|sno/i],["name",/নাম|name/i]];
+function $(i){return document.getElementById(i)}
+function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return{"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
+function v(i){return esc($(i).value)}
+["photo","symbol"].forEach(function(k,n){
+ $(k).addEventListener("change",function(e){
+  var f=e.target.files[0];if(!f)return;
+  var r=new FileReader();r.onload=function(){imgs[k]=r.result;$("pv"+(n+1)).innerHTML='<img src="'+r.result+'" alt="" style="width:56px;height:56px;object-fit:cover;border-radius:8px">';render()};r.readAsDataURL(f);
+ });
+});
+$("listfile").addEventListener("change",function(e){
+ var f=e.target.files[0];if(!f)return;
+ var msg=$("fmsg"),name=f.name.toLowerCase(),isX=/\.xlsx?$/.test(name),r=new FileReader();
+ if(/\.pdf$/.test(name)){readPdf(f,msg);return}
+ r.onerror=function(){msg.textContent="ফাইল পড়া যায়নি।"};
+ r.onload=function(){
+  try{
+   var rows;
+   if(/\.txt$/.test(name)&&String(r.result).indexOf("|")>-1){
+    rows=String(r.result).split(/\r?\n/).map(function(l){return l.split("|")});
+   }else{
+    var wb=isX?XLSX.read(r.result,{type:"array"}):XLSX.read(r.result,{type:"string",FS:/\.tsv$/.test(name)?"\t":undefined});
+    rows=XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]],{header:1,raw:false,defval:""});
+   }
+   rows=rows.filter(function(x){return x.join("").trim()});
+   var map=null,first=rows[0].join(" ");
+   if(/নাম|name|ভোটার|voter/i.test(first)){
+    map=rows.shift().map(function(h){for(var i=0;i<HDR.length;i++)if(HDR[i][1].test(String(h)))return HDR[i][0];return null});
+   }
+   var out=rows.map(function(x){
+    var o={};
+    x.forEach(function(c,i){var k=map?map[i]:(x.length>6?K8:K6)[i];if(k)o[k]=String(c).replace(/\|/g,"/").trim()});
+    return K8.map(function(k){return o[k]||""}).join(" | ");
+   });
+   $("list").value=out.join("\n");render();
+   msg.textContent=out.length+" জন ভোটারের স্লিপ তৈরি হয়েছে।";
+  }catch(err){msg.textContent="ফাইলটি পড়তে সমস্যা হয়েছে। Excel বা CSV ফাইল দিন।"}
+ };
+ if(isX)r.readAsArrayBuffer(f);else r.readAsText(f);
+});
+var CC="[\\u0995-\\u09B9\\u09DC-\\u09DF]",CL="("+CC+"(?:\\u09CD"+CC+")*)";
+function fixLegacy(t){
+ t=t.replace(new RegExp("\\u00CF"+CL+"\\u09BE","g"),"$1\u09CB").replace(new RegExp("\\u00CF"+CL+"\\u09D7","g"),"$1\u09CC").replace(new RegExp("\\u00CF"+CL,"g"),"$1\u09C7");
+ t=t.replace(new RegExp("(^|[^\\u0995-\\u09B9\\u09DC-\\u09DF\\u09CD\\u09BC])\\u09BF"+CL,"g"),"$1$2\u09BF");
+ return t;
+}
+function parseVoters(t){
+ t=applyMap(fixLegacy(t)).replace(/\s+/g," ");
+ var re=/(ভোটার\s*এলাকার\s*নাম|ক্রমিক\s*নং|ক্র\.?\s*নং|ভোটার\s*নং|ভোটার\s*এলাকা|নাম|পিতা|মাতা|স্বামী|পেশা|জ[^\s:：]{0,4}ম\s*তা[^\s:：]{0,3}খ|ঠিকানা)\s*[:：]/g,ms=[],m;
+ while((m=re.exec(t)))ms.push({l:m[1],s:m.index,e:re.lastIndex});
+ var rows=[],cur={},area="";
+ function push(){if(cur.name||cur.no)rows.push(cur);cur={}}
+ ms.forEach(function(x,i){
+  var val=t.slice(x.e,i+1<ms.length?ms[i+1].s:t.length).trim().replace(/[,،\s]+$/,"");
+  var l=x.l,k=null;
+  if(/^ক্র/.test(l))k="serial";else if(/ভোটার\s*নং/.test(l))k="no";else if(/এলাকা/.test(l)){if(!area)area=val.split(/ভোটার\s*এলাকার/)[0].replace(/[,،\s]+$/,"");return}
+  else if(l==="নাম")k="name";else if(l==="পিতা")k="father";else if(l==="মাতা")k="mother";else if(l==="পেশা")k="occ";else if(/^জ/.test(l))k="dob";else if(l==="ঠিকানা")k="addr";
+  if(!k)return;
+  if((k==="serial"&&(cur.name||cur.no))||(k==="name"&&cur.name))push();
+  cur[k]=val;
+ });
+ push();
+ return {rows:rows,area:area};
+}
+async function readPdf(f,msg){
+ if(!window.pdfjsLib){msg.textContent="PDF লাইব্রেরি লোড হয়নি। ইন্টারনেট দেখে আবার চেষ্টা করুন।";return}
+ msg.textContent="PDF পড়া হচ্ছে…";
+ try{
+  pdfjsLib.GlobalWorkerOptions.workerSrc="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
+  var pdf=await pdfjsLib.getDocument({data:await f.arrayBuffer()}).promise,txt="";
+  for(var i=1;i<=pdf.numPages;i++){
+   var pg=await pdf.getPage(i),tc=await pg.getTextContent();
+   txt+=tc.items.map(function(t){return t.str+(t.hasEOL?" ":" ")}).join("")+" ";
+   if(i%5===0)msg.textContent="PDF পড়া হচ্ছে… "+i+"/"+pdf.numPages+" পৃষ্ঠা";
+  }
+  if(!/[\u0980-\u09FF]/.test(txt)){msg.textContent="PDF থেকে বাংলা লেখা পাওয়া যায়নি। এটি স্ক্যান করা (ছবির) PDF বা পুরোনো ফন্টের হতে পারে। Excel/CSV ব্যবহার করুন।";return}
+  var res=parseVoters(txt);
+  if(!res.rows.length){msg.textContent="PDF-এ “নাম:”, “ভোটার নং:” ইত্যাদি লেবেল খুঁজে পাইনি। অন্য ফরম্যাটের PDF হলে Excel/CSV ব্যবহার করুন।";return}
+  $("list").value=res.rows.map(function(o,n){o.serial=o.serial||String(n+1);return K8.map(function(k){return String(o[k]||"").replace(/\|/g,"/")}).join(" | ")}).join("\n");
+  if(res.area)$("area").value=res.area;scanUnk();
+  render();
+  msg.textContent="PDF থেকে "+res.rows.length+" জন ভোটারের স্লিপ তৈরি হয়েছে। নিচের ঘরে তথ্য মিলিয়ে নিন।";
+ }catch(err){msg.textContent="PDF পড়তে সমস্যা হয়েছে। Excel/CSV ফাইল ব্যবহার করুন।"}
+}
+$("wmf").addEventListener("change",function(e){
+ var f=e.target.files[0];if(!f)return;
+ var r=new FileReader();r.onload=function(){imgs.wm=r.result;$("wmt").value="custom";render()};r.readAsDataURL(f);
+});
+function unesc(s){return String(s).replace(/&lt;/g,"<").replace(/&gt;/g,">").replace(/&quot;/g,'"').replace(/&amp;/g,"&")}
+function qrImg(o){
+ var m=$("qrm").value;if(m==="off"||!window.qrcode)return "";
+ var d=m==="voter"?[unesc(o.name||""),"ভোটার নং: "+unesc(o.no||""),"কেন্দ্র: "+$("center").value,$("cand").value].filter(Boolean).join("\n"):$("qrx").value.replace(/\{নাম\}/g,encodeURIComponent(unesc(o.name||""))).replace(/\{নং\}/g,encodeURIComponent(unesc(o.no||"")));
+ if(!d)return "";
+ try{qrcode.stringToBytes=qrcode.stringToBytesFuncs["UTF-8"];var q=qrcode(0,"M");q.addData(d);q.make();return '<img class="qr" src="'+q.createDataURL(4,0)+'" alt="">'}catch(e){return ""}
+}
+var UMAP={};try{UMAP=JSON.parse(localStorage.getItem("vsmap")||"{}")}catch(e){}
+if(!UMAP["লর্Úীপুর"])UMAP["লর্Úীপুর"]="লক্ষ্মীপুর";
+var PRE={"\u0169":"স্ত","\u0134":"প্র","\u013D":"ব্র"};
+for(var pk in PRE)if(!UMAP[pk])UMAP[pk]=PRE[pk];
+function saveMap(){try{localStorage.setItem("vsmap",JSON.stringify(UMAP))}catch(e){}}
+function applyMap(s){Object.keys(UMAP).sort(function(a,b){return b.length-a.length}).forEach(function(k){if(k)s=s.split(k).join(UMAP[k])});return s}
+function scanUnk(){
+ var s=$("list").value,cnt={},ctx={},box=$("unk");
+ for(var i=0;i<s.length;i++){var c=s[i];if(/[\u0980-\u09FF\u0020-\u007E\s\u200c\u200d\u2018\u2019\u201c\u201d\u2013\u2014]/.test(c))continue;cnt[c]=(cnt[c]||0)+1;(ctx[c]=ctx[c]||[]).length<3&&ctx[c].push(s.slice(Math.max(0,i-7),i+8).replace(/\n/g," "))}
+ var ks=Object.keys(cnt).sort(function(a,b){return cnt[b]-cnt[a]}).slice(0,40);
+ if(!ks.length){box.innerHTML="";return}
+ box.innerHTML='<p class="hint"><b>ভাঙা যুক্তাক্ষর পাওয়া গেছে:</b> নিচের অদ্ভুত চিহ্নগুলো PDF-এর ভাঙা যুক্তাক্ষর। প্রতিটির সঠিক বাংলা লিখুন (যেমন ক্ষ্ম, ক্ত, ব্য)। একবার দিলে পরের PDF-এও নিজে থেকে বদলাবে।</p>'+ks.map(function(c){return '<div class="grid" style="margin-top:4px;align-items:center"><div><b style="font-size:18px">'+esc(c)+'</b> × '+cnt[c]+'<br><span class="hint">'+esc(ctx[c].join(" ‖ "))+'</span></div><div><input type="text" data-c="'+esc(c)+'" placeholder="সঠিক লেখা"></div></div>'}).join("")+'<button type="button" id="unkb" style="margin-top:8px">চিহ্ন বদলান ও মনে রাখুন</button>';
+ $("unkb").addEventListener("click",function(){
+  box.querySelectorAll("input").forEach(function(x){if(x.value)UMAP[x.dataset.c]=x.value});
+  saveMap();$("list").value=applyMap($("list").value);render();scanUnk();
+ });
+}
+$("list").addEventListener("change",scanUnk);
+$("frb").addEventListener("click",function(){var a=$("frf").value;if(!a)return;var s=$("list").value,n=s.split(a).length-1;$("list").value=s.split(a).join($("frt").value);if($("frm").checked){UMAP[a]=$("frt").value;saveMap()}render();scanUnk();$("fmsg").textContent=n+" জায়গায় বদলানো হয়েছে।"});
+$("tabs").addEventListener("click",function(e){
+ var b=e.target.closest("button");if(!b)return;
+ layout=b.dataset.l;[].forEach.call($("tabs").children,function(x){x.className=x===b?"on":""});render();
+});
+document.querySelectorAll("input[type=text],input[type=color],input[type=number],input[type=range],input[type=checkbox],textarea,select").forEach(function(el){
+ el.addEventListener("input",render);el.addEventListener("change",render);
+});
+function render(){
+ var sh=$("sheet"),show={};
+ document.querySelectorAll("#chk input").forEach(function(c){show[c.dataset.k]=c.checked});
+ sh.className="sheet l"+layout+(show.cut?"":" nocut");
+ sh.style.setProperty("--c",$("c1").value);sh.style.setProperty("--m",$("c2").value);
+ sh.style.setProperty("--fs",$("fs").value/100);sh.style.setProperty("--pm",($("pm").value||0)+"mm");
+ $("fsv").textContent=$("fs").value+"%";
+ var lines=$("list").value.split("\n").filter(function(l){return l.trim()}),h="";
+ var wmT=$("wmt").value,wmo=$("wmo").value/100,wm="";
+ $("wmov").textContent=$("wmo").value+"%";
+ var wsrc={symbol:imgs.symbol,photo:imgs.photo,custom:imgs.wm}[wmT];
+ if(wsrc)wm='<div class="wm" style="opacity:'+wmo+'"><img src="'+wsrc+'" alt=""></div>';
+ else if(wmT==="text"&&$("wmx").value)wm='<div class="wm" style="opacity:'+wmo+'"><span>'+v("wmx")+'</span></div>';
+ var photo=imgs.photo?'<img class="ph" src="'+imgs.photo+'" alt="">':'<div class="ph"></div>';
+ var sym=imgs.symbol?'<img class="sym" src="'+imgs.symbol+'" alt="">':'<div class="sym"></div>';
+ lines.forEach(function(l){
+  var p=l.split("|").map(function(x){return esc(x.trim())}),o={},ks=p.length>6?K8:K6;
+  ks.forEach(function(k,i){o[k]=p[i]||""});
+  var a=[];
+  var l1=[];if(show.serial&&o.serial)l1.push("ক্র. নং: "+o.serial);if(show.no&&o.no)l1.push("ভোটার নং: "+o.no);
+  if(l1.length)a.push(l1.join(" | "));
+  if(show.name&&o.name)a.push("নাম: <b>"+o.name+"</b>");
+  if(show.father&&o.father)a.push("পিতা: "+o.father);
+  if(show.mother&&o.mother)a.push("মাতা: "+o.mother);
+  if(show.occ&&o.occ)a.push("পেশা: "+o.occ);
+  if(show.dob&&o.dob)a.push("জন্ম তারিখ: "+o.dob);
+  if(show.addr&&o.addr)a.push("ঠিকানা: "+o.addr);
+  if(show.area&&$("area").value)a.push("ভোটার এলাকা: "+v("area"));
+  h+='<div class="slip">'+wm+'<div class="hd">'+v("title")+'</div><div class="top">'+photo+
+   '<div class="mid"><div class="nm">'+v("cand")+'</div><div class="ds">'+v("desig")+'</div>'+
+   ($("mark").value?'<div class="sl">'+v("mark")+' মার্কায় ভোট দিন</div>':'')+
+   ($("slogan").value?'<div class="sg">'+v("slogan")+'</div>':'')+'</div>'+sym+'</div>'+
+   '<div class="info">'+qrImg(o)+a.join("<br>")+'</div>'+
+   '<div class="ft"><span>ভোটকেন্দ্র: '+v("center")+'</span>'+($("date").value?'<span>ভোটের তারিখ: '+v("date")+'</span>':'')+'</div>'+
+   '<div class="ap">'+v("appeal")+'</div></div>';
+ });
+ sh.innerHTML=h;
+}
+render();
+</script>
+</body>
+</html>

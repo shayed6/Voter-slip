@@ -1,0 +1,6 @@
+{
+  "name": "ভোটার স্লিপ ও PDF এক্সট্রাক্টর",
+  "description": "পুরনো ফন্ট বা স্ক্যান করা বাংলা ভোটার তালিকা PDF থেকে সঠিক ইউনিকোড বাংলা এক্সট্রাক্ট করুন এবং প্রিন্ট-উপযোগী A4 ভোটার স্লিপ তৈরি করুন।",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
