@@ -12,7 +12,44 @@ const DEFAULT_LEGACY_MAP: Record<string, string> = {
   "\u013D": "ব্র",
 };
 
-type VoterStringField = Exclude<keyof VoterRow, "id" | "pageNumber">;
+export type VoterStringField = Exclude<
+  keyof VoterRow,
+  "id" | "pageNumber" | "customFields"
+>;
+
+export const STANDARD_FIELD_LABELS: Record<VoterStringField, string> = {
+  serial: "ক্রমিক নং",
+  voterNo: "ভোটার নং",
+  name: "নাম",
+  father: "পিতা",
+  mother: "মাতা",
+  occupation: "পেশা",
+  dob: "জন্ম তারিখ",
+  address: "ঠিকানা",
+};
+
+export const ALL_STANDARD_FIELDS: VoterStringField[] = [
+  "serial",
+  "voterNo",
+  "name",
+  "father",
+  "mother",
+  "occupation",
+  "dob",
+  "address",
+];
+
+export interface ExcelExportOptions {
+  rows: VoterRow[];
+  area: string;
+  filename?: string;
+  selectedFields?: VoterStringField[];
+  selectedCustomColumns?: string[];
+  includePageNumber?: boolean;
+  includeAreaRow?: boolean;
+  includeSlipInfoSheet?: boolean;
+  slipConfig?: SlipConfig;
+}
 
 const HEADER_MATCHERS: Array<[VoterStringField, RegExp]> = [
   ["father", /পিতা|স্বামী|father|husband/i],
@@ -223,19 +260,72 @@ export function countUnclearFields(rows: VoterRow[]): number {
 }
 
 export function rowHasUnclear(row: VoterRow): boolean {
-  return K8.some((key) => String(row[key] ?? "").includes("[?]"));
+  if (K8.some((key) => String(row[key] ?? "").includes("[?]"))) {
+    return true;
+  }
+  if (row.customFields) {
+    return Object.values(row.customFields).some((v) =>
+      String(v ?? "").includes("[?]")
+    );
+  }
+  return false;
+}
+
+function normalizeVoterNoKey(voterNo: string): string {
+  const normalized = bnToEnDigits(voterNo).replace(/\D+/g, "").trim();
+  return normalized.length >= 4 ? normalized : "";
+}
+
+export function findDuplicateVoterIds(rows: VoterRow[]): Set<string> {
+  const counts = new Map<string, number>();
+  for (const row of rows) {
+    const key = normalizeVoterNoKey(row.voterNo);
+    if (!key) continue;
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+
+  const dupIds = new Set<string>();
+  for (const row of rows) {
+    const key = normalizeVoterNoKey(row.voterNo);
+    if (key && (counts.get(key) ?? 0) > 1) {
+      dupIds.add(row.id);
+    }
+  }
+  return dupIds;
+}
+
+export function removeDuplicateVoters(rows: VoterRow[]): {
+  cleaned: VoterRow[];
+  removedCount: number;
+} {
+  const seen = new Set<string>();
+  const cleaned: VoterRow[] = [];
+  let removedCount = 0;
+
+  for (const row of rows) {
+    const key = normalizeVoterNoKey(row.voterNo);
+    if (key && seen.has(key)) {
+      removedCount += 1;
+      continue;
+    }
+    if (key) seen.add(key);
+    cleaned.push(row);
+  }
+
+  return { cleaned, removedCount };
 }
 
 export async function parseSpreadsheetFile(
   file: File
-): Promise<{ rows: VoterRow[]; area: string }> {
+): Promise<{ rows: VoterRow[]; area: string; customColumns: string[] }> {
   const lower = file.name.toLowerCase();
   const isExcel = /\.xlsx?$/.test(lower);
 
   if (/\.txt$/.test(lower)) {
     const text = await file.text();
     if (text.includes("|")) {
-      return parsePipeTextToVoters(text);
+      const parsed = parsePipeTextToVoters(text);
+      return { ...parsed, customColumns: [] };
     }
   }
 
@@ -256,7 +346,7 @@ export async function parseSpreadsheetFile(
 
   const nonEmpty = rawMatrix.filter((r) => r.join("").trim().length > 0);
   if (!nonEmpty.length) {
-    return { rows: [], area: "" };
+    return { rows: [], area: "", customColumns: [] };
   }
 
   let area = "";
@@ -266,14 +356,32 @@ export async function parseSpreadsheetFile(
     nonEmpty.shift();
   }
 
-  let headerMap: Array<VoterStringField | null> | null = null;
+  type HeaderDescriptor =
+    | { kind: "standard"; key: VoterStringField }
+    | { kind: "page" }
+    | { kind: "custom"; label: string }
+    | null;
+
+  let headerMap: HeaderDescriptor[] | null = null;
+  const customColumns: string[] = [];
+
   if (nonEmpty.length > 0 && /নাম|name|ভোটার|voter/i.test(nonEmpty[0].join(" "))) {
     const headerRow = nonEmpty.shift()!;
-    headerMap = headerRow.map((cell) => {
-      for (const [key, regex] of HEADER_MATCHERS) {
-        if (regex.test(String(cell))) return key;
+    const seenCustom = new Set<string>();
+    headerMap = headerRow.map((rawCell) => {
+      const cell = String(rawCell ?? "").trim();
+      if (!cell) return null;
+      if (/^(পাতা\s*নং|পাতা|page(\s*no|\s*number)?)$/i.test(cell)) {
+        return { kind: "page" };
       }
-      return null;
+      for (const [key, regex] of HEADER_MATCHERS) {
+        if (regex.test(cell)) return { kind: "standard", key };
+      }
+      if (!seenCustom.has(cell)) {
+        seenCustom.add(cell);
+        customColumns.push(cell);
+      }
+      return { kind: "custom", label: cell };
     });
   }
 
@@ -289,18 +397,52 @@ export async function parseSpreadsheetFile(
       dob: "",
       address: "",
     };
+    const customFields: Record<string, string> = {};
+    let hasCustom = false;
+
     cells.forEach((cell, idx) => {
-      const key = headerMap
-        ? headerMap[idx]
-        : (cells.length > 6 ? K8 : K6)[idx];
-      if (key) {
-        row[key] = String(cell ?? "").replace(/\|/g, "/").trim();
+      const cleanVal = String(cell ?? "").replace(/\|/g, "/").trim();
+      if (headerMap) {
+        const desc = headerMap[idx];
+        if (!desc) return;
+        if (desc.kind === "standard") {
+          row[desc.key] = cleanVal;
+        } else if (desc.kind === "page") {
+          const parsedPage = Number(bnToEnDigits(cleanVal).replace(/\D+/g, ""));
+          if (Number.isFinite(parsedPage) && parsedPage > 0) {
+            row.pageNumber = parsedPage;
+          }
+        } else if (desc.kind === "custom") {
+          if (cleanVal) {
+            customFields[desc.label] = cleanVal;
+            hasCustom = true;
+          }
+        }
+      } else {
+        const key = (cells.length > 6 ? K8 : K6)[idx];
+        if (key) {
+          row[key] = cleanVal;
+        }
       }
     });
+
+    if (hasCustom) {
+      row.customFields = customFields;
+    }
     return row;
   });
 
-  return { rows: rows.filter((r) => r.name || r.voterNo || r.serial), area };
+  return {
+    rows: rows.filter(
+      (r) =>
+        r.name ||
+        r.voterNo ||
+        r.serial ||
+        (r.customFields && Object.keys(r.customFields).length > 0)
+    ),
+    area,
+    customColumns,
+  };
 }
 
 export function downloadTextFile(content: string, filename: string): void {
@@ -315,42 +457,104 @@ export function downloadTextFile(content: string, filename: string): void {
   URL.revokeObjectURL(url);
 }
 
+function computeColumnWidths(data: string[][]): Array<{ wch: number }> {
+  const maxCols = data.reduce((m, row) => Math.max(m, row.length), 0);
+  const widths: Array<{ wch: number }> = [];
+  for (let c = 0; c < maxCols; c++) {
+    let maxLen = 10;
+    for (let r = 0; r < data.length; r++) {
+      const val = String(data[r][c] ?? "");
+      // Avoid letting a single area banner row stretch column A too wide
+      if (r === 0 && data[0].length === 1 && val.startsWith("এলাকা:")) continue;
+      if (val.length > maxLen) {
+        maxLen = Math.min(val.length, 48);
+      }
+    }
+    widths.push({ wch: Math.max(10, maxLen + 3) });
+  }
+  return widths;
+}
+
+export function exportVotersToExcel(options: ExcelExportOptions): void {
+  const {
+    rows,
+    area,
+    filename = "voter-list.xlsx",
+    selectedFields = ALL_STANDARD_FIELDS,
+    selectedCustomColumns = [],
+    includePageNumber = false,
+    includeAreaRow = true,
+    includeSlipInfoSheet = false,
+    slipConfig,
+  } = options;
+
+  const safeFilename = filename.trim()
+    ? filename.trim().toLowerCase().endsWith(".xlsx")
+      ? filename.trim()
+      : `${filename.trim()}.xlsx`
+    : "voter-list.xlsx";
+
+  const headers: string[] = selectedFields.map(
+    (key) => STANDARD_FIELD_LABELS[key]
+  );
+  if (includePageNumber) {
+    headers.push("পাতা নং");
+  }
+  for (const col of selectedCustomColumns) {
+    headers.push(col);
+  }
+
+  const data: string[][] = [];
+  if (includeAreaRow && area.trim()) {
+    data.push([`এলাকা: ${area.trim()}`]);
+  }
+  data.push(headers);
+
+  for (const r of rows) {
+    const line: string[] = selectedFields.map((key) => String(r[key] ?? ""));
+    if (includePageNumber) {
+      line.push(r.pageNumber ? String(r.pageNumber) : "");
+    }
+    for (const col of selectedCustomColumns) {
+      line.push(String(r.customFields?.[col] ?? ""));
+    }
+    data.push(line);
+  }
+
+  const ws = XLSX.utils.aoa_to_sheet(data);
+  ws["!cols"] = computeColumnWidths(data);
+
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, "ভোটার তালিকা");
+
+  if (includeSlipInfoSheet && slipConfig) {
+    const infoRows: string[][] = [
+      ["তথ্যের নাম", "মান"],
+      ["ভোটার এলাকা", area.trim() || slipConfig.voterArea],
+      ["নির্বাচনের শিরোনাম", slipConfig.electionTitle],
+      ["প্রার্থীর নাম", slipConfig.candidateName],
+      ["পদবি", slipConfig.designation],
+      ["প্রতীক", slipConfig.markName],
+      ["ভোটকেন্দ্রের নাম", slipConfig.centerName],
+      ["নির্বাচনের তারিখ", slipConfig.electionDate],
+      ["স্লোগান", slipConfig.slogan],
+      ["ভোটের আবেদন", slipConfig.appeal],
+      ["মোট এক্সপোর্টকৃত ভোটার", String(rows.length)],
+    ];
+    const infoWs = XLSX.utils.aoa_to_sheet(infoRows);
+    infoWs["!cols"] = [{ wch: 26 }, { wch: 48 }];
+    XLSX.utils.book_append_sheet(wb, infoWs, "প্রার্থী ও কেন্দ্র");
+  }
+
+  XLSX.writeFile(wb, safeFilename);
+}
+
 export function downloadExcelFile(
   rows: VoterRow[],
   area: string,
   filename = "voter-list.xlsx"
 ): void {
-  const headers = [
-    "ক্রমিক নং",
-    "ভোটার নং",
-    "নাম",
-    "পিতা",
-    "মাতা",
-    "পেশা",
-    "জন্ম তারিখ",
-    "ঠিকানা",
-  ];
-  const data: string[][] = [];
-  if (area.trim()) {
-    data.push([`এলাকা: ${area.trim()}`]);
-  }
-  data.push(headers);
-  for (const r of rows) {
-    data.push([
-      r.serial,
-      r.voterNo,
-      r.name,
-      r.father,
-      r.mother,
-      r.occupation,
-      r.dob,
-      r.address,
-    ]);
-  }
-  const ws = XLSX.utils.aoa_to_sheet(data);
-  const wb = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(wb, ws, "ভোটার তালিকা");
-  XLSX.writeFile(wb, filename);
+  exportVotersToExcel({ rows, area, filename });
 }
 
 export function downloadCsvFile(
@@ -399,36 +603,63 @@ export function downloadCsvFile(
   downloadTextFile(lines.join("\n"), filename);
 }
 
+const qrCache = new Map<string, string>();
+
+export function buildQrPayloadText(
+  mode: QrMode,
+  row: VoterRow,
+  config: SlipConfig
+): string {
+  if (mode === "off") return "";
+  return mode === "voter"
+    ? [
+        row.name,
+        row.voterNo ? `ভোটার নং: ${row.voterNo}` : "",
+        config.centerName ? `কেন্দ্র: ${config.centerName}` : "",
+        config.candidateName,
+      ]
+        .filter(Boolean)
+        .join("\n")
+    : config.qrCustomText
+        .replace(/\{নাম\}/g, row.name)
+        .replace(/\{নং\}/g, row.voterNo);
+}
+
 export async function generateQrDataUrl(
   mode: QrMode,
   row: VoterRow,
   config: SlipConfig
 ): Promise<string> {
-  if (mode === "off") return "";
-  const text =
-    mode === "voter"
-      ? [
-          row.name,
-          row.voterNo ? `ভোটার নং: ${row.voterNo}` : "",
-          config.centerName ? `কেন্দ্র: ${config.centerName}` : "",
-          config.candidateName,
-        ]
-          .filter(Boolean)
-          .join("\n")
-      : config.qrCustomText
-          .replace(/\{নাম\}/g, row.name)
-          .replace(/\{নং\}/g, row.voterNo);
-
+  const text = buildQrPayloadText(mode, row, config);
   if (!text.trim()) return "";
+
+  const cached = qrCache.get(text);
+  if (cached) return cached;
+
   try {
-    return await QRCode.toDataURL(text, {
+    const url = await QRCode.toDataURL(text, {
       width: 140,
       margin: 1,
       errorCorrectionLevel: "M",
     });
+    if (qrCache.size > 2000) {
+      qrCache.clear();
+    }
+    qrCache.set(text, url);
+    return url;
   } catch {
     return "";
   }
+}
+
+export async function prewarmQrCodes(
+  voters: VoterRow[],
+  config: SlipConfig
+): Promise<void> {
+  if (config.qrMode === "off") return;
+  await Promise.all(
+    voters.map((row) => generateQrDataUrl(config.qrMode, row, config))
+  );
 }
 
 export function bnToEnDigits(input: string): string {

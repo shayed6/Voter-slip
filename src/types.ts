@@ -6,6 +6,18 @@ export type QrMode = "off" | "voter" | "custom";
 
 export type WatermarkMode = "off" | "symbol" | "photo" | "custom" | "text";
 
+export type BorderPattern =
+  | "none"
+  | "solid"
+  | "double"
+  | "dashed"
+  | "dashed-wide"
+  | "dashed-fine"
+  | "dotted"
+  | "dotted-dense";
+
+export type CutMarkStyle = "none" | "corners" | "cross" | "scissors";
+
 export type OcrQuality = "standard" | "high" | "ultra";
 
 export interface VoterRow {
@@ -19,6 +31,7 @@ export interface VoterRow {
   dob: string;
   address: string;
   pageNumber?: number;
+  customFields?: Record<string, string>;
 }
 
 export interface ShowFields {
@@ -53,6 +66,11 @@ export interface SlipConfig {
   slipsCols: number;
   slipsRows: number;
   slipGapMm: number;
+  borderPattern: BorderPattern;
+  borderWidthPx: number;
+  borderColor: string;
+  borderRadiusPx: number;
+  cutMarkStyle: CutMarkStyle;
   qrMode: QrMode;
   qrCustomText: string;
   watermarkMode: WatermarkMode;
@@ -76,10 +94,20 @@ export interface PageExtractState {
   error?: string;
   thumbnailUrl?: string;
   rawLines?: string[];
+  unknownCids?: number[];
+  decodedBy?: "local" | "ai";
 }
 
 export interface UnknownGlyph {
   char: string;
   count: number;
   contexts: string[];
+}
+
+export interface SavedProfile {
+  id: string;
+  name: string;
+  updatedAt: number;
+  config: SlipConfig;
+  images: SlipImages;
 }

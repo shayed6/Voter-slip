@@ -1,7 +1,17 @@
-import { useMemo, useRef, useState } from "react";
-import { Image as ImageIcon, Printer, Trash2, Upload } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  ChevronLeft,
+  ChevronRight,
+  Image as ImageIcon,
+  Printer,
+  Trash2,
+  Upload,
+} from "lucide-react";
 import type {
+  BorderPattern,
+  CutMarkStyle,
   QrMode,
+  SavedProfile,
   ShowFields,
   SlipConfig,
   SlipImages,
@@ -11,15 +21,24 @@ import type {
 } from "../types.ts";
 import { bnToEnDigits, enToBnDigits } from "../utils/voterUtils.ts";
 import { SlipSheet } from "./SlipSheet.tsx";
+import { ProfileSwitcherBar } from "./ProfileSwitcherBar.tsx";
 
 interface SlipDesignerPanelProps {
   voters: VoterRow[];
   config: SlipConfig;
   images: SlipImages;
+  profiles: SavedProfile[];
+  activeProfileId: string | null;
+  isPreparingPrint: boolean;
   onChangeConfig: (patch: Partial<SlipConfig>) => void;
   onChangeShow: (key: keyof ShowFields, value: boolean) => void;
   onChangeImage: (key: keyof SlipImages, dataUrl: string) => void;
+  onSelectProfile: (id: string) => void;
+  onSaveNewProfile: (name: string) => void;
+  onUpdateActiveProfile: () => void;
+  onDeleteProfile: (id: string) => void;
   onPrint: () => void;
+  onActiveBatchChange: (batchVoters: VoterRow[]) => void;
 }
 
 const LAYOUT_OPTIONS: Array<{ id: SlipLayout; label: string }> = [
@@ -51,6 +70,31 @@ const A4_PER_PAGE_PRESETS: Array<{
   { count: 12, label: "১২টি", cols: 3, rows: 4, fontScale: 78, gapMm: 2 },
 ];
 
+const BORDER_PATTERN_OPTIONS: Array<{
+  id: BorderPattern;
+  label: string;
+  previewDash?: string;
+  previewRound?: boolean;
+  isDouble?: boolean;
+  isNone?: boolean;
+}> = [
+  { id: "dashed", label: "ড্যাশড", previewDash: "6 4" },
+  { id: "dashed-wide", label: "বড় ড্যাশ", previewDash: "11 6" },
+  { id: "dashed-fine", label: "সূক্ষ্ম ড্যাশ", previewDash: "3 2.5" },
+  { id: "dotted", label: "ডটেড", previewDash: "1 4", previewRound: true },
+  { id: "dotted-dense", label: "ঘন ডট", previewDash: "0.8 2.5", previewRound: true },
+  { id: "solid", label: "নিরেট" },
+  { id: "double", label: "ডাবল", isDouble: true },
+  { id: "none", label: "নেই", isNone: true },
+];
+
+const CUT_MARK_OPTIONS: Array<{ id: CutMarkStyle; label: string }> = [
+  { id: "none", label: "নেই" },
+  { id: "corners", label: "কর্নার" },
+  { id: "cross", label: "ক্রস" },
+  { id: "scissors", label: "কাঁচি" },
+];
+
 const FIELD_TOGGLES: Array<{ key: keyof ShowFields; label: string }> = [
   { key: "serial", label: "ক্রমিক নং" },
   { key: "voterNo", label: "ভোটার নং" },
@@ -61,20 +105,32 @@ const FIELD_TOGGLES: Array<{ key: keyof ShowFields; label: string }> = [
   { key: "dob", label: "জন্ম তারিখ" },
   { key: "address", label: "ঠিকানা" },
   { key: "area", label: "ভোটার এলাকা" },
-  { key: "cutLine", label: "কাটার দাগ" },
 ];
+
+const PRINT_BATCH_SIZE = 10;
 
 export function SlipDesignerPanel({
   voters,
   config,
   images,
+  profiles,
+  activeProfileId,
+  isPreparingPrint,
   onChangeConfig,
   onChangeShow,
   onChangeImage,
+  onSelectProfile,
+  onSaveNewProfile,
+  onUpdateActiveProfile,
+  onDeleteProfile,
   onPrint,
+  onActiveBatchChange,
 }: SlipDesignerPanelProps) {
   const [rangeStart, setRangeStart] = useState("");
   const [rangeEnd, setRangeEnd] = useState("");
+  const [previewPage, setPreviewPage] = useState(1);
+  const [previewWindowSize, setPreviewWindowSize] = useState<number>(2);
+  const [selectedBatch, setSelectedBatch] = useState<number | "all">("all");
   const photoRef = useRef<HTMLInputElement>(null);
   const symbolRef = useRef<HTMLInputElement>(null);
   const wmRef = useRef<HTMLInputElement>(null);
@@ -97,7 +153,7 @@ export function SlipDesignerPanel({
     reader.readAsDataURL(file);
   };
 
-  const previewVoters = useMemo(() => {
+  const filteredVoters = useMemo(() => {
     const startNum = Number(bnToEnDigits(rangeStart.trim()));
     const endNum = Number(bnToEnDigits(rangeEnd.trim()));
     if (!rangeStart.trim() && !rangeEnd.trim()) return voters;
@@ -111,12 +167,72 @@ export function SlipDesignerPanel({
 
   const perPage =
     Math.max(1, config.slipsCols || 2) * Math.max(1, config.slipsRows || 4);
-  const estimatedPages = Math.max(1, Math.ceil(previewVoters.length / perPage));
+  const totalPages = Math.max(1, Math.ceil(filteredVoters.length / perPage));
+
+  const batchCount = Math.ceil(totalPages / PRINT_BATCH_SIZE);
+
+  // Active voters matching the selected print batch (used for both preview & print)
+  const batchRange = useMemo(() => {
+    if (selectedBatch === "all" || batchCount <= 1) {
+      return { pageStart: 1, pageEnd: totalPages };
+    }
+    const clampedBatch = Math.min(selectedBatch, batchCount - 1);
+    const pageStart = clampedBatch * PRINT_BATCH_SIZE + 1;
+    const pageEnd = Math.min(totalPages, pageStart + PRINT_BATCH_SIZE - 1);
+    return { pageStart, pageEnd };
+  }, [selectedBatch, batchCount, totalPages]);
+
+  const batchVoters = useMemo(() => {
+    if (selectedBatch === "all" || batchCount <= 1) return filteredVoters;
+    const fromIdx = (batchRange.pageStart - 1) * perPage;
+    const toIdx = batchRange.pageEnd * perPage;
+    return filteredVoters.slice(fromIdx, toIdx);
+  }, [filteredVoters, selectedBatch, batchCount, batchRange, perPage]);
+
+  useEffect(() => {
+    onActiveBatchChange(batchVoters);
+  }, [batchVoters, onActiveBatchChange]);
+
+  const batchTotalPages = Math.max(1, Math.ceil(batchVoters.length / perPage));
+
+  // Clamp previewPage whenever list size or batch changes
+  useEffect(() => {
+    setPreviewPage((prev) => Math.max(1, Math.min(prev, batchTotalPages)));
+  }, [batchTotalPages]);
+
+  useEffect(() => {
+    if (selectedBatch !== "all" && selectedBatch >= batchCount) {
+      setSelectedBatch("all");
+    }
+  }, [selectedBatch, batchCount]);
+
+  const effectivePreviewStart =
+    isPreparingPrint || previewWindowSize === 0
+      ? 1
+      : Math.max(1, Math.min(previewPage, batchTotalPages));
+  const effectivePreviewEnd =
+    isPreparingPrint || previewWindowSize === 0
+      ? batchTotalPages
+      : Math.min(
+          batchTotalPages,
+          effectivePreviewStart + previewWindowSize - 1
+        );
 
   return (
     <div className="grid grid-cols-1 xl:grid-cols-[400px_1fr] gap-6 items-start">
       {/* Designer Controls Sidebar */}
       <div className="no-print bg-white border border-[#dce2dd] rounded-xl p-5 space-y-6">
+        <ProfileSwitcherBar
+          profiles={profiles}
+          activeProfileId={activeProfileId}
+          candidateName={config.candidateName}
+          centerName={config.centerName}
+          onSelectProfile={onSelectProfile}
+          onSaveNewProfile={onSaveNewProfile}
+          onUpdateActiveProfile={onUpdateActiveProfile}
+          onDeleteProfile={onDeleteProfile}
+        />
+
         {/* Images */}
         <div className="space-y-3">
           <h3 className="text-sm font-semibold text-[#16201a]">
@@ -411,6 +527,161 @@ export function SlipDesignerPanel({
           </div>
         </div>
 
+        {/* Border Style & Cut Marks */}
+        <div className="space-y-3 pt-4 border-t border-[#e8ede9]">
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-sm font-semibold text-[#16201a]">
+              বর্ডার ও কাট মার্ক
+            </h3>
+            <label className="inline-flex items-center gap-1.5 text-xs text-[#3b4740] cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={config.show.cutLine}
+                onChange={(e) => onChangeShow("cutLine", e.target.checked)}
+                className="accent-[#0b6b3a]"
+              />
+              দেখান
+            </label>
+          </div>
+
+          <div
+            className={`space-y-3 ${config.show.cutLine ? "" : "opacity-50 pointer-events-none"}`}
+          >
+            <div className="grid grid-cols-4 gap-1.5">
+              {BORDER_PATTERN_OPTIONS.map((opt) => {
+                const isActive = config.borderPattern === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => onChangeConfig({ borderPattern: opt.id })}
+                    className={`flex flex-col items-center justify-center gap-1 py-1.5 px-1 rounded-lg border text-[11px] font-medium transition-colors whitespace-nowrap ${
+                      isActive
+                        ? "border-[#0b6b3a] bg-[#eaf5ef] text-[#0a4a28]"
+                        : "border-[#cfd8d2] bg-white text-[#3b4740] hover:bg-[#f4f6f4]"
+                    }`}
+                  >
+                    <svg
+                      width="36"
+                      height="10"
+                      viewBox="0 0 36 10"
+                      aria-hidden="true"
+                      className="shrink-0"
+                    >
+                      {opt.isNone ? (
+                        <line
+                          x1="2"
+                          y1="5"
+                          x2="34"
+                          y2="5"
+                          stroke="#c0cac3"
+                          strokeWidth="1"
+                          strokeDasharray="2 3"
+                        />
+                      ) : opt.isDouble ? (
+                        <>
+                          <line
+                            x1="2"
+                            y1="3.5"
+                            x2="34"
+                            y2="3.5"
+                            stroke="currentColor"
+                            strokeWidth="1.2"
+                          />
+                          <line
+                            x1="2"
+                            y1="6.5"
+                            x2="34"
+                            y2="6.5"
+                            stroke="currentColor"
+                            strokeWidth="1.2"
+                          />
+                        </>
+                      ) : (
+                        <line
+                          x1="2"
+                          y1="5"
+                          x2="34"
+                          y2="5"
+                          stroke="currentColor"
+                          strokeWidth="2"
+                          strokeDasharray={opt.previewDash}
+                          strokeLinecap={opt.previewRound ? "round" : "butt"}
+                        />
+                      )}
+                    </svg>
+                    <span>{opt.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="grid grid-cols-3 gap-2.5">
+              <label className="block text-xs text-[#526058]">
+                রং
+                <input
+                  type="color"
+                  value={config.borderColor}
+                  onChange={(e) =>
+                    onChangeConfig({ borderColor: e.target.value })
+                  }
+                  className="mt-1 w-full h-8 rounded-lg border border-[#cfd8d2] bg-white cursor-pointer"
+                />
+              </label>
+
+              <label className="block text-xs text-[#526058]">
+                পুরুত্ব ({enToBnDigits(config.borderWidthPx.toFixed(1))})
+                <input
+                  type="range"
+                  min={0.5}
+                  max={4}
+                  step={0.5}
+                  value={config.borderWidthPx}
+                  onChange={(e) =>
+                    onChangeConfig({ borderWidthPx: Number(e.target.value) })
+                  }
+                  className="mt-2.5 w-full accent-[#0b6b3a]"
+                />
+              </label>
+
+              <label className="block text-xs text-[#526058]">
+                কোণা গোল ({enToBnDigits(config.borderRadiusPx)})
+                <input
+                  type="range"
+                  min={0}
+                  max={12}
+                  step={1}
+                  value={config.borderRadiusPx}
+                  onChange={(e) =>
+                    onChangeConfig({ borderRadiusPx: Number(e.target.value) })
+                  }
+                  className="mt-2.5 w-full accent-[#0b6b3a]"
+                />
+              </label>
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="text-xs text-[#526058]">কাট মার্ক (কোণায় চিহ্ন)</div>
+              <div className="grid grid-cols-4 gap-1.5">
+                {CUT_MARK_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => onChangeConfig({ cutMarkStyle: opt.id })}
+                    className={`py-1.5 px-2 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap ${
+                      config.cutMarkStyle === opt.id
+                        ? "border-[#0b6b3a] bg-[#eaf5ef] text-[#0a4a28]"
+                        : "border-[#cfd8d2] bg-white text-[#3b4740] hover:bg-[#f4f6f4]"
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
+
         {/* Candidate & Election Text */}
         <div className="space-y-3 pt-4 border-t border-[#e8ede9]">
           <h3 className="text-sm font-semibold text-[#16201a]">
@@ -639,51 +910,183 @@ export function SlipDesignerPanel({
 
       {/* Right Live A4 Preview */}
       <div className="space-y-3 min-w-0">
-        <div className="no-print bg-white border border-[#dce2dd] rounded-xl px-5 py-3 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2 text-xs text-[#526058] tabular-nums">
-            <span className="font-medium text-[#16201a]">
-              {enToBnDigits(previewVoters.length)}টি স্লিপ
-            </span>
-            <span aria-hidden="true">·</span>
-            <span>{enToBnDigits(perPage)}টি/পাতা</span>
-            <span aria-hidden="true">·</span>
-            <span>মোট {enToBnDigits(estimatedPages)} পাতা A4</span>
+        <div className="no-print bg-white border border-[#dce2dd] rounded-xl px-5 py-3 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2 text-xs text-[#526058] tabular-nums">
+              <span className="font-medium text-[#16201a]">
+                {enToBnDigits(batchVoters.length)}টি স্লিপ
+              </span>
+              <span aria-hidden="true">·</span>
+              <span>{enToBnDigits(perPage)}টি/পাতা</span>
+              <span aria-hidden="true">·</span>
+              <span>মোট {enToBnDigits(batchTotalPages)} পাতা A4</span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="text"
+                value={rangeStart}
+                onChange={(e) => {
+                  setRangeStart(e.target.value);
+                  setSelectedBatch("all");
+                  setPreviewPage(1);
+                }}
+                placeholder="শুরু ক্রমিক"
+                className="w-24 px-2.5 py-1.5 rounded-lg border border-[#cfd8d2] text-xs tabular-nums"
+              />
+              <span className="text-xs text-[#8a968e]">–</span>
+              <input
+                type="text"
+                value={rangeEnd}
+                onChange={(e) => {
+                  setRangeEnd(e.target.value);
+                  setSelectedBatch("all");
+                  setPreviewPage(1);
+                }}
+                placeholder="শেষ ক্রমিক"
+                className="w-24 px-2.5 py-1.5 rounded-lg border border-[#cfd8d2] text-xs tabular-nums"
+              />
+              <button
+                type="button"
+                disabled={isPreparingPrint || batchVoters.length === 0}
+                onClick={onPrint}
+                className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-[#0b6b3a] text-white text-xs font-medium hover:bg-[#09552e] disabled:opacity-50 whitespace-nowrap"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                {isPreparingPrint ? "প্রস্তুত হচ্ছে..." : "প্রিন্ট / PDF"}
+              </button>
+            </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <input
-              type="text"
-              value={rangeStart}
-              onChange={(e) => setRangeStart(e.target.value)}
-              placeholder="শুরু ক্রমিক"
-              className="w-24 px-2.5 py-1.5 rounded-lg border border-[#cfd8d2] text-xs tabular-nums"
-            />
-            <span className="text-xs text-[#8a968e]">–</span>
-            <input
-              type="text"
-              value={rangeEnd}
-              onChange={(e) => setRangeEnd(e.target.value)}
-              placeholder="শেষ ক্রমিক"
-              className="w-24 px-2.5 py-1.5 rounded-lg border border-[#cfd8d2] text-xs tabular-nums"
-            />
-            <button
-              type="button"
-              onClick={onPrint}
-              className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-[#0b6b3a] text-white text-xs font-medium hover:bg-[#09552e] whitespace-nowrap"
-            >
-              <Printer className="w-3.5 h-3.5" />
-              প্রিন্ট / PDF
-            </button>
-          </div>
+          {/* Print Batch Selector (only shown when list spans more than 10 pages) */}
+          {batchCount > 1 ? (
+            <div className="flex flex-wrap items-center gap-1.5 pt-2.5 border-t border-[#eef1ef]">
+              <span className="text-[11px] text-[#526058] mr-1">
+                প্রিন্ট ব্যাচ:
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedBatch("all");
+                  setPreviewPage(1);
+                }}
+                className={`px-2.5 py-1 rounded-md border text-[11px] font-medium tabular-nums whitespace-nowrap ${
+                  selectedBatch === "all"
+                    ? "border-[#0b6b3a] bg-[#eaf5ef] text-[#0a4a28]"
+                    : "border-[#cfd8d2] text-[#3b4740] hover:bg-[#f4f6f4]"
+                }`}
+              >
+                সব ({enToBnDigits(totalPages)} পাতা)
+              </button>
+              {Array.from({ length: batchCount }, (_, idx) => {
+                const start = idx * PRINT_BATCH_SIZE + 1;
+                const end = Math.min(totalPages, start + PRINT_BATCH_SIZE - 1);
+                const active = selectedBatch === idx;
+                return (
+                  <button
+                    key={idx}
+                    type="button"
+                    onClick={() => {
+                      setSelectedBatch(idx);
+                      setPreviewPage(1);
+                    }}
+                    className={`px-2.5 py-1 rounded-md border text-[11px] font-medium tabular-nums whitespace-nowrap ${
+                      active
+                        ? "border-[#0b6b3a] bg-[#eaf5ef] text-[#0a4a28]"
+                        : "border-[#cfd8d2] text-[#3b4740] hover:bg-[#f4f6f4]"
+                    }`}
+                  >
+                    পাতা {enToBnDigits(start)}–{enToBnDigits(end)}
+                  </button>
+                );
+              })}
+            </div>
+          ) : null}
+
+          {/* Paginated Preview Navigation (keeps UI responsive for hundreds of voters) */}
+          {batchTotalPages > 1 ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2.5 border-t border-[#eef1ef]">
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={previewWindowSize === 0 || effectivePreviewStart <= 1}
+                  onClick={() =>
+                    setPreviewPage((prev) =>
+                      Math.max(1, prev - (previewWindowSize || 1))
+                    )
+                  }
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[#cfd8d2] text-xs text-[#16201a] hover:bg-[#f4f6f4] disabled:opacity-40 whitespace-nowrap"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                  আগে
+                </button>
+                <span className="px-2 text-xs text-[#3b4740] tabular-nums">
+                  প্রিভিউ পাতা {enToBnDigits(effectivePreviewStart)}
+                  {effectivePreviewEnd > effectivePreviewStart
+                    ? `–${enToBnDigits(effectivePreviewEnd)}`
+                    : ""}{" "}
+                  / {enToBnDigits(batchTotalPages)}
+                </span>
+                <button
+                  type="button"
+                  disabled={
+                    previewWindowSize === 0 ||
+                    effectivePreviewEnd >= batchTotalPages
+                  }
+                  onClick={() =>
+                    setPreviewPage((prev) =>
+                      Math.min(batchTotalPages, prev + (previewWindowSize || 1))
+                    )
+                  }
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[#cfd8d2] text-xs text-[#16201a] hover:bg-[#f4f6f4] disabled:opacity-40 whitespace-nowrap"
+                >
+                  পরে
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+
+              <div className="inline-flex items-center gap-1 text-[11px]">
+                <span className="text-[#6b7670] mr-1">একসাথে প্রিভিউ:</span>
+                {[
+                  { size: 1, label: "১ পাতা" },
+                  { size: 2, label: "২ পাতা" },
+                  { size: 4, label: "৪ পাতা" },
+                  { size: 0, label: "সব" },
+                ].map((opt) => (
+                  <button
+                    key={opt.size}
+                    type="button"
+                    onClick={() => {
+                      setPreviewWindowSize(opt.size);
+                      setPreviewPage(1);
+                    }}
+                    className={`px-2 py-1 rounded border font-medium whitespace-nowrap ${
+                      previewWindowSize === opt.size
+                        ? "border-[#0b6b3a] bg-[#eaf5ef] text-[#0a4a28]"
+                        : "border-[#cfd8d2] text-[#3b4740] hover:bg-[#f4f6f4]"
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : null}
         </div>
 
         <div className="print-only-container bg-[#ecefeb] border border-[#dce2dd] rounded-xl p-4 sm:p-6 overflow-x-auto">
-          {previewVoters.length === 0 ? (
+          {batchVoters.length === 0 ? (
             <div className="py-16 text-center text-xs text-[#526058]">
               প্রদর্শনের জন্য কোনো ভোটার পাওয়া যায়নি। PDF এক্সট্রাক্ট করুন অথবা ভোটার তালিকা যুক্ত করুন।
             </div>
           ) : (
-            <SlipSheet voters={previewVoters} config={config} images={images} />
+            <SlipSheet
+              voters={batchVoters}
+              config={config}
+              images={images}
+              pageStart={effectivePreviewStart}
+              pageEnd={effectivePreviewEnd}
+            />
           )}
         </div>
       </div>

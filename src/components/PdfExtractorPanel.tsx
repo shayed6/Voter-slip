@@ -10,47 +10,60 @@ import {
   Plus,
   RotateCcw,
   Search,
+  Sparkles,
   Square,
   Trash2,
   Upload,
   X,
 } from "lucide-react";
-import type { OcrQuality, PageExtractState, VoterRow } from "../types.ts";
+import type { PageExtractState, SlipConfig, VoterRow } from "../types.ts";
 import {
   loadPdfFromFile,
   renderPdfPageForOcr,
   type LoadedPdfDocument,
 } from "../utils/pdfRenderer.ts";
+import { extractVoterPageLocally } from "../utils/cidDecoder.ts";
 import {
   applyReplacementMap,
   countUnclearFields,
   downloadCsvFile,
-  downloadExcelFile,
   downloadTextFile,
   enToBnDigits,
+  findDuplicateVoterIds,
   formatDatasetToPipeText,
   generateRowId,
   parsePipeTextToVoters,
   parseSpreadsheetFile,
+  removeDuplicateVoters,
   rowHasUnclear,
   scanUnknownGlyphs,
+  type VoterStringField,
 } from "../utils/voterUtils.ts";
+import { ExcelExportModal } from "./ExcelExportModal.tsx";
 
 interface PdfExtractorPanelProps {
   voters: VoterRow[];
+  customColumns: string[];
   voterArea: string;
+  slipConfig: SlipConfig;
   replacementMap: Record<string, string>;
+  savedAt: number | null;
   onApplyExtracted: (
     rows: VoterRow[],
     area: string,
-    mode: "replace" | "append"
+    mode: "replace" | "append",
+    importedCustomColumns?: string[]
   ) => void;
   onUpdateRow: (id: string, field: keyof VoterRow, value: string) => void;
+  onUpdateCustomField: (id: string, colName: string, value: string) => void;
+  onAddCustomColumn: (name: string) => void;
+  onRemoveCustomColumn: (name: string) => void;
   onUpdateReplacementMap: (nextMap: Record<string, string>) => void;
+  onClearAll: () => void;
   onOpenSlips: () => void;
 }
 
-const COLUMNS: Array<{ key: keyof VoterRow; label: string; width: string }> = [
+const COLUMNS: Array<{ key: VoterStringField; label: string; width: string }> = [
   { key: "serial", label: "ক্রমিক", width: "w-16" },
   { key: "voterNo", label: "ভোটার নং", width: "w-32" },
   { key: "name", label: "নাম", width: "w-32" },
@@ -63,18 +76,24 @@ const COLUMNS: Array<{ key: keyof VoterRow; label: string; width: string }> = [
 
 export function PdfExtractorPanel({
   voters,
+  customColumns,
   voterArea,
+  slipConfig,
   replacementMap,
+  savedAt,
   onApplyExtracted,
   onUpdateRow,
+  onUpdateCustomField,
+  onAddCustomColumn,
+  onRemoveCustomColumn,
   onUpdateReplacementMap,
+  onClearAll,
   onOpenSlips,
 }: PdfExtractorPanelProps) {
   const [pdfDoc, setPdfDoc] = useState<LoadedPdfDocument | null>(null);
   const [fileName, setFileName] = useState("");
   const [fileSizeMb, setFileSizeMb] = useState("");
   const [totalPages, setTotalPages] = useState(0);
-  const [quality, setQuality] = useState<OcrQuality>("high");
 
   const [isRunning, setIsRunning] = useState(false);
   const [isLoadingFile, setIsLoadingFile] = useState(false);
@@ -83,6 +102,8 @@ export function PdfExtractorPanel({
   const [pageStates, setPageStates] = useState<PageExtractState[]>([]);
   const [outputView, setOutputView] = useState<"pipe" | "table">("pipe");
   const [onlyUnclear, setOnlyUnclear] = useState(false);
+  const [onlyDuplicates, setOnlyDuplicates] = useState(false);
+  const [confirmClear, setConfirmClear] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [copied, setCopied] = useState(false);
   const [previewPage, setPreviewPage] = useState<number | null>(null);
@@ -93,6 +114,9 @@ export function PdfExtractorPanel({
   const [currentThumbPage, setCurrentThumbPage] = useState<number | null>(null);
 
   const [showFixer, setShowFixer] = useState(false);
+  const [showExportModal, setShowExportModal] = useState(false);
+  const [addingColumn, setAddingColumn] = useState(false);
+  const [newColumnDraft, setNewColumnDraft] = useState("");
   const [findText, setFindText] = useState("");
   const [replaceText, setReplaceText] = useState("");
   const [rememberReplace, setRememberReplace] = useState(true);
@@ -117,10 +141,13 @@ export function PdfExtractorPanel({
 
   const unclearTotal = useMemo(() => countUnclearFields(voters), [voters]);
 
+  const duplicateIds = useMemo(() => findDuplicateVoterIds(voters), [voters]);
+
   const visibleRows = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return voters.filter((row) => {
       if (onlyUnclear && !rowHasUnclear(row)) return false;
+      if (onlyDuplicates && !duplicateIds.has(row.id)) return false;
       if (!q) return true;
       return [
         row.serial,
@@ -131,12 +158,17 @@ export function PdfExtractorPanel({
         row.occupation,
         row.dob,
         row.address,
+        ...Object.values(row.customFields ?? {}),
       ]
         .join(" ")
         .toLowerCase()
         .includes(q);
     });
-  }, [voters, onlyUnclear, searchQuery]);
+  }, [voters, onlyUnclear, onlyDuplicates, duplicateIds, searchQuery]);
+
+  const hasActiveFilter = Boolean(
+    searchQuery.trim() || onlyUnclear || onlyDuplicates
+  );
 
   const handleUploadFile = async (file: File) => {
     const lower = file.name.toLowerCase();
@@ -182,9 +214,21 @@ export function PdfExtractorPanel({
         setCurrentThumb("");
         setFileName(file.name);
         setFileSizeMb((file.size / (1024 * 1024)).toFixed(2));
-        onApplyExtracted(result.rows, result.area || voterArea, "replace");
+        onApplyExtracted(
+          result.rows,
+          result.area || voterArea,
+          "replace",
+          result.customColumns
+        );
+        if (result.customColumns.length > 0) {
+          setOutputView("table");
+        }
         setStatusMsg(
-          `${file.name} থেকে ${enToBnDigits(result.rows.length)} জন ভোটারের তালিকা লোড হয়েছে।`
+          `${file.name} থেকে ${enToBnDigits(result.rows.length)} জন ভোটারের তালিকা লোড হয়েছে${
+            result.customColumns.length > 0
+              ? ` (${enToBnDigits(result.customColumns.length)}টি কাস্টম কলামসহ)`
+              : ""
+          }।`
         );
       } catch {
         setErrorMsg(
@@ -199,7 +243,7 @@ export function PdfExtractorPanel({
     setErrorMsg("শুধুমাত্র PDF, Excel (.xlsx/.xls), CSV, TSV বা TXT ফাইল দিন।");
   };
 
-  const extractSinglePage = async (
+  const extractSinglePageWithAi = async (
     doc: LoadedPdfDocument,
     pageNumber: number
   ): Promise<{
@@ -208,7 +252,7 @@ export function PdfExtractorPanel({
     unclearCount: number;
     rawLines: string[];
   }> => {
-    const rendered = await renderPdfPageForOcr(doc, pageNumber, quality);
+    const rendered = await renderPdfPageForOcr(doc, pageNumber, "high");
     setCurrentThumb(rendered.dataUrl);
     setCurrentThumbPage(pageNumber);
 
@@ -246,6 +290,7 @@ export function PdfExtractorPanel({
     };
   };
 
+  // Local browser decoding using pdf.js operator list + CID mapping (zero AI calls)
   const runExtractAllPages = async (doc: LoadedPdfDocument) => {
     const pageCount = doc.numPages;
     if (!pageCount) return;
@@ -263,12 +308,15 @@ export function PdfExtractorPanel({
         voterCount: 0,
         unclearCount: 0,
         area: "",
+        unknownCids: [],
+        decodedBy: "local",
       });
     }
     setPageStates(initialStates);
 
-    const allRows: VoterRow[] = [];
-    let detectedArea = "";
+    const mergedRows: VoterRow[] = [];
+    const allUnknownCids = new Set<number>();
+    let unknownCidPageCount = 0;
     let failedCount = 0;
 
     for (let p = 1; p <= pageCount; p++) {
@@ -282,13 +330,22 @@ export function PdfExtractorPanel({
         )
       );
 
+      // Yield briefly so React paints progress cleanly across large PDFs
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+
       try {
-        const result = await extractSinglePage(doc, p);
-        if (!detectedArea && result.area) {
-          detectedArea = result.area;
+        const result = await extractVoterPageLocally(doc, p);
+        if (result.rows.length > 0) {
+          mergedRows.push(...result.rows);
         }
-        allRows.push(...result.rows);
-        onApplyExtracted([...allRows], detectedArea, "replace");
+        for (const cid of result.unknownCids) {
+          allUnknownCids.add(cid);
+        }
+        if (result.unknownCids.length > 0) {
+          unknownCidPageCount += 1;
+        }
+
+        onApplyExtracted([...mergedRows], voterArea, "replace");
 
         setPageStates((prev) =>
           prev.map((s) =>
@@ -297,9 +354,11 @@ export function PdfExtractorPanel({
                   ...s,
                   status: "done",
                   voterCount: result.rows.length,
-                  unclearCount: result.unclearCount,
-                  area: result.area,
-                  rawLines: result.rawLines,
+                  unclearCount: countUnclearFields(result.rows),
+                  area: "",
+                  rawLines: result.lines,
+                  unknownCids: result.unknownCids,
+                  decodedBy: "local",
                 }
               : s
           )
@@ -307,7 +366,9 @@ export function PdfExtractorPanel({
       } catch (err) {
         failedCount += 1;
         const msg =
-          err instanceof Error ? err.message : `পাতা ${p} পড়তে সমস্যা হয়েছে।`;
+          err instanceof Error
+            ? err.message
+            : `পাতা ${p} লোকালি ডিকোড করা যায়নি।`;
         setPageStates((prev) =>
           prev.map((s) =>
             s.pageNumber === p ? { ...s, status: "error", error: msg } : s
@@ -316,23 +377,36 @@ export function PdfExtractorPanel({
       }
     }
 
+    const dupCount = findDuplicateVoterIds(mergedRows).size;
     setIsRunning(false);
+
     if (abortRef.current) {
       setStatusMsg(
-        `এক্সট্রাক্ট থামানো হয়েছে — ${enToBnDigits(allRows.length)} জন ভোটার পাওয়া গেছে।`
+        `লোকাল ডিকোডিং থামানো হয়েছে — ${enToBnDigits(mergedRows.length)} জন ভোটার পাওয়া গেছে (কোনো AI কল হয়নি)।`
       );
-    } else if (failedCount > 0) {
-      setStatusMsg(
-        `সব পাতা পড়া শেষ হয়েছে (${enToBnDigits(allRows.length)} জন ভোটার)। ${enToBnDigits(failedCount)}টি পাতায় সমস্যা হয়েছে—পাশের রিট্রাই আইকন চাপুন।`
-      );
+    } else if (failedCount > 0 || unknownCidPageCount > 0) {
+      const parts = [
+        `লোকালি ${enToBnDigits(pageCount)} পাতা থেকে মোট ${enToBnDigits(mergedRows.length)} জন ভোটার পাওয়া গেছে।`,
+      ];
+      if (unknownCidPageCount > 0) {
+        parts.push(
+          `${enToBnDigits(unknownCidPageCount)}টি পাতায় ${enToBnDigits(allUnknownCids.size)}টি অজানা CID আছে — চাইলে শুধু ওই পাতাগুলো AI দিয়ে পড়তে পারেন।`
+        );
+      }
+      if (failedCount > 0) {
+        parts.push(`${enToBnDigits(failedCount)}টি পাতায় সমস্যা হয়েছে।`);
+      }
+      setStatusMsg(parts.join(" "));
     } else {
       setStatusMsg(
-        `সবগুলো ${enToBnDigits(pageCount)} পাতা থেকে মোট ${enToBnDigits(allRows.length)} জন ভোটার এক্সট্রাক্ট হয়েছে।`
+        `সবগুলো ${enToBnDigits(pageCount)} পাতা লোকালি ডিকোড হয়েছে — মোট ${enToBnDigits(mergedRows.length)} জন ভোটার${
+          dupCount > 0 ? ` (${enToBnDigits(dupCount)}টি ডুপ্লিকেট সারি শনাক্ত)` : ""
+        }। কোনো AI কল হয়নি।`
       );
     }
   };
 
-  const handleRetryPage = async (pageNumber: number) => {
+  const handleRetryLocalPage = async (pageNumber: number) => {
     if (!pdfDoc || isRunning) return;
     setIsRunning(true);
     setPageStates((prev) =>
@@ -344,15 +418,14 @@ export function PdfExtractorPanel({
     );
 
     try {
-      const result = await extractSinglePage(pdfDoc, pageNumber);
+      const result = await extractVoterPageLocally(pdfDoc, pageNumber);
       const filteredExisting = voters.filter(
         (v) => v.pageNumber !== pageNumber
       );
-      onApplyExtracted(
-        [...filteredExisting, ...result.rows],
-        voterArea || result.area,
-        "replace"
+      const merged = [...filteredExisting, ...result.rows].sort(
+        (a, b) => (a.pageNumber ?? 0) - (b.pageNumber ?? 0)
       );
+      onApplyExtracted(merged, voterArea, "replace");
 
       setPageStates((prev) =>
         prev.map((s) =>
@@ -361,9 +434,10 @@ export function PdfExtractorPanel({
                 ...s,
                 status: "done",
                 voterCount: result.rows.length,
-                unclearCount: result.unclearCount,
-                area: result.area,
-                rawLines: result.rawLines,
+                unclearCount: countUnclearFields(result.rows),
+                rawLines: result.lines,
+                unknownCids: result.unknownCids,
+                decodedBy: "local",
               }
             : s
         )
@@ -372,7 +446,7 @@ export function PdfExtractorPanel({
       const msg =
         err instanceof Error
           ? err.message
-          : `পাতা ${pageNumber} আবার পড়া যায়নি।`;
+          : `পাতা ${pageNumber} আবার ডিকোড করা যায়নি।`;
       setPageStates((prev) =>
         prev.map((s) =>
           s.pageNumber === pageNumber
@@ -383,6 +457,79 @@ export function PdfExtractorPanel({
     } finally {
       setIsRunning(false);
     }
+  };
+
+  const handleAiReadPages = async (pageNumbers: number[]) => {
+    if (!pdfDoc || isRunning || !pageNumbers.length) return;
+    setErrorMsg("");
+    setIsRunning(true);
+
+    let currentRows = [...voters];
+    let currentArea = voterArea;
+    let succeeded = 0;
+    let failed = 0;
+
+    for (const pageNumber of pageNumbers) {
+      setPageStates((prev) =>
+        prev.map((s) =>
+          s.pageNumber === pageNumber
+            ? { ...s, status: "processing", error: undefined }
+            : s
+        )
+      );
+
+      try {
+        const result = await extractSinglePageWithAi(pdfDoc, pageNumber);
+        const filteredExisting = currentRows.filter(
+          (v) => v.pageNumber !== pageNumber
+        );
+        currentRows = [...filteredExisting, ...result.rows].sort(
+          (a, b) => (a.pageNumber ?? 0) - (b.pageNumber ?? 0)
+        );
+        if (!currentArea && result.area) {
+          currentArea = result.area;
+        }
+        onApplyExtracted(currentRows, currentArea, "replace");
+
+        setPageStates((prev) =>
+          prev.map((s) =>
+            s.pageNumber === pageNumber
+              ? {
+                  ...s,
+                  status: "done",
+                  voterCount: result.rows.length,
+                  unclearCount: result.unclearCount,
+                  area: result.area,
+                  rawLines: result.rawLines,
+                  unknownCids: [],
+                  decodedBy: "ai",
+                }
+              : s
+          )
+        );
+        succeeded += 1;
+      } catch (err) {
+        failed += 1;
+        const msg =
+          err instanceof Error
+            ? err.message
+            : `পাতা ${pageNumber} AI দিয়ে পড়া যায়নি।`;
+        setPageStates((prev) =>
+          prev.map((s) =>
+            s.pageNumber === pageNumber
+              ? { ...s, status: "error", error: msg }
+              : s
+          )
+        );
+      }
+    }
+
+    setIsRunning(false);
+    setStatusMsg(
+      `ঐচ্ছিক AI পড়া শেষ: ${enToBnDigits(succeeded)}টি পাতা সফল${
+        failed > 0 ? `, ${enToBnDigits(failed)}টি ব্যর্থ` : ""
+      }। মোট ভোটার: ${enToBnDigits(currentRows.length)} জন।`
+    );
   };
 
   const openPageViewer = async (pageNumber: number) => {
@@ -535,7 +682,7 @@ export function PdfExtractorPanel({
             <p className="text-xs text-[#526058] mt-0.5">
               {fileName
                 ? `${fileName} · ${fileSizeMb} MB${totalPages ? ` · ${enToBnDigits(totalPages)} পাতা` : ""}`
-                : "পুরনো ফন্ট/স্ক্যান করা PDF অথবা Excel (.xlsx), CSV, TXT ফাইল আপলোড বা টেনে আনুন।"}
+                : "ব্রাউজারে লোকালি PDF (pdf.js CID ডিকোড — AI ছাড়াই) অথবা Excel (.xlsx), CSV, TXT আপলোড করুন।"}
             </p>
           </div>
 
@@ -566,9 +713,15 @@ export function PdfExtractorPanel({
           </div>
         </div>
 
-        {/* Live Automatic PDF Extraction Progress (no start/end page inputs) */}
+        {/* Live Automatic Local PDF Decoding Progress (no AI calls by default) */}
         {pdfDoc ? (
-          <div className="mt-4 pt-4 border-t border-[#e8ede9] grid grid-cols-1 lg:grid-cols-[1fr_220px] gap-4 items-start">
+          <div
+            className={`mt-4 pt-4 border-t border-[#e8ede9] ${
+              currentThumb
+                ? "grid grid-cols-1 lg:grid-cols-[1fr_220px] gap-4 items-start"
+                : ""
+            }`}
+          >
             <div className="space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-2 text-xs text-[#16201a] tabular-nums">
@@ -577,24 +730,12 @@ export function PdfExtractorPanel({
                   ) : null}
                   <span className="font-medium">
                     {isRunning
-                      ? `সবগুলো পাতা অটোমেটিক এক্সট্রাক্ট হচ্ছে... (${enToBnDigits(donePages)}/${enToBnDigits(totalPages)})`
-                      : `অগ্রগতি: ${enToBnDigits(donePages)}/${enToBnDigits(totalPages)} পাতা`}
+                      ? `লোকাল ডিকোডিং চলছে... (${enToBnDigits(donePages)}/${enToBnDigits(totalPages)} পাতা)`
+                      : `সম্পন্ন: ${enToBnDigits(donePages)}/${enToBnDigits(totalPages)} পাতা · মোট ${enToBnDigits(voters.length)} জন ভোটার`}
                   </span>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
-                  <select
-                    aria-label="ছবির স্পষ্টতা"
-                    value={quality}
-                    disabled={isRunning}
-                    onChange={(e) => setQuality(e.target.value as OcrQuality)}
-                    className="px-2.5 py-1.5 rounded-lg border border-[#cfd8d2] text-xs bg-white disabled:opacity-50"
-                  >
-                    <option value="standard">সাধারণ (দ্রুত)</option>
-                    <option value="high">উচ্চ (যুক্তাক্ষর স্পষ্ট)</option>
-                    <option value="ultra">সর্বোচ্চ (ঝাপসা স্ক্যান)</option>
-                  </select>
-
                   {isRunning ? (
                     <button
                       type="button"
@@ -613,39 +754,79 @@ export function PdfExtractorPanel({
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#cfd8d2] text-xs font-medium text-[#16201a] hover:bg-[#f4f6f4] whitespace-nowrap"
                     >
                       <RotateCcw className="w-3.5 h-3.5" />
-                      সব পাতা আবার পড়ুন
+                      সব পাতা লোকালি আবার পড়ুন
                     </button>
                   )}
                 </div>
               </div>
 
+              {/* Progress bar */}
+              {totalPages > 0 ? (
+                <div className="w-full h-1.5 rounded-full bg-[#e8ede9] overflow-hidden">
+                  <div
+                    className="h-full bg-[#0b6b3a] transition-all duration-150"
+                    style={{
+                      width: `${Math.min(100, Math.round((donePages / totalPages) * 100))}%`,
+                    }}
+                  />
+                </div>
+              ) : null}
+
               {pageStates.length > 0 ? (
                 <div className="flex flex-wrap gap-1.5">
-                    {pageStates.map((ps) => (
+                  {pageStates.map((ps) => {
+                    const unknownCount = ps.unknownCids?.length ?? 0;
+                    const hasUnknown = ps.status === "done" && unknownCount > 0;
+                    const isAiDecoded =
+                      ps.status === "done" && ps.decodedBy === "ai";
+                    return (
                       <div
                         key={ps.pageNumber}
                         className={`inline-flex items-center gap-1.5 px-2 py-1 rounded border text-[11px] tabular-nums ${
-                          ps.status === "done"
-                            ? "border-[#bbf7d0] bg-[#f0fdf4] text-[#166534]"
-                            : ps.status === "processing"
-                              ? "border-[#0b6b3a] bg-[#eff7f2] text-[#0b6b3a]"
-                              : ps.status === "error"
-                                ? "border-[#fecaca] bg-[#fef2f2] text-[#991b1b]"
-                                : "border-[#e3e8e4] bg-[#f9faf9] text-[#6b7670]"
+                          hasUnknown
+                            ? "border-[#f59e0b] bg-[#fffbeb] text-[#92400e]"
+                            : isAiDecoded
+                              ? "border-[#93c5fd] bg-[#eff6ff] text-[#1e40af]"
+                              : ps.status === "done"
+                                ? "border-[#bbf7d0] bg-[#f0fdf4] text-[#166534]"
+                                : ps.status === "processing"
+                                  ? "border-[#0b6b3a] bg-[#eff7f2] text-[#0b6b3a]"
+                                  : ps.status === "error"
+                                    ? "border-[#fecaca] bg-[#fef2f2] text-[#991b1b]"
+                                    : "border-[#e3e8e4] bg-[#f9faf9] text-[#6b7670]"
                         }`}
                       >
                         <span>পাতা {enToBnDigits(ps.pageNumber)}</span>
                         {ps.status === "processing" ? (
                           <Loader2 className="w-3 h-3 animate-spin" />
                         ) : ps.status === "done" ? (
-                          <span>({enToBnDigits(ps.voterCount)})</span>
+                          <span>
+                            ({enToBnDigits(ps.voterCount)})
+                            {hasUnknown
+                              ? ` · ${enToBnDigits(unknownCount)} অজানা`
+                              : isAiDecoded
+                                ? " · AI"
+                                : ""}
+                          </span>
                         ) : ps.status === "error" && !isRunning ? (
                           <button
                             type="button"
-                            onClick={() => void handleRetryPage(ps.pageNumber)}
-                            title={ps.error || "আবার চেষ্টা করুন"}
+                            onClick={() =>
+                              void handleRetryLocalPage(ps.pageNumber)
+                            }
+                            title={ps.error || "লোকালি আবার চেষ্টা করুন"}
                           >
                             <RotateCcw className="w-3 h-3" />
+                          </button>
+                        ) : null}
+                        {hasUnknown && !isRunning ? (
+                          <button
+                            type="button"
+                            onClick={() => void handleAiReadPages([ps.pageNumber])}
+                            title={`অজানা CID (${ps.unknownCids!.join(", ")}) — ঐচ্ছিক AI দিয়ে পড়ুন`}
+                            className="text-[#b45309] hover:text-[#78350f]"
+                          >
+                            <Sparkles className="w-3 h-3" />
                           </button>
                         ) : null}
                         <button
@@ -656,9 +837,72 @@ export function PdfExtractorPanel({
                           <Eye className="w-3 h-3" />
                         </button>
                       </div>
-                    ))}
-                  </div>
+                    );
+                  })}
+                </div>
               ) : null}
+
+              {/* Unknown CID Summary & Optional AI Fallback (shown ONLY when unknown CIDs exist) */}
+              {(() => {
+                const unknownPages = pageStates.filter(
+                  (ps) =>
+                    ps.status === "done" &&
+                    ps.unknownCids &&
+                    ps.unknownCids.length > 0
+                );
+                if (!unknownPages.length) return null;
+                const uniqueUnknownCids = Array.from(
+                  new Set(unknownPages.flatMap((ps) => ps.unknownCids ?? []))
+                ).sort((a, b) => a - b);
+
+                return (
+                  <div className="rounded-lg border border-[#f59e0b] bg-[#fffbeb] p-3 space-y-2 text-xs text-[#92400e]">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-start gap-2">
+                        <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-[#b45309]" />
+                        <div>
+                          <div className="font-semibold">
+                            {enToBnDigits(unknownPages.length)}টি পাতায়{" "}
+                            {enToBnDigits(uniqueUnknownCids.length)}টি অজানা CID পাওয়া গেছে
+                          </div>
+                          <div className="mt-0.5 font-mono text-[11px] tabular-nums">
+                            অজানা CID: {uniqueUnknownCids.join(", ")}
+                          </div>
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        disabled={isRunning}
+                        onClick={() =>
+                          void handleAiReadPages(
+                            unknownPages.map((p) => p.pageNumber)
+                          )
+                        }
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#b45309] text-white text-xs font-medium hover:bg-[#92400e] disabled:opacity-50 whitespace-nowrap"
+                      >
+                        <Sparkles className="w-3.5 h-3.5" />
+                        শুধু এই পাতাগুলো AI দিয়ে পড়ুন ({enToBnDigits(unknownPages.length)})
+                      </button>
+                    </div>
+
+                    <div className="flex flex-wrap gap-1.5 pt-1 border-t border-[#fde68a]">
+                      {unknownPages.map((ps) => (
+                        <button
+                          key={`ai_${ps.pageNumber}`}
+                          type="button"
+                          disabled={isRunning}
+                          onClick={() => void handleAiReadPages([ps.pageNumber])}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[#f59e0b] bg-white text-[11px] text-[#92400e] hover:bg-[#fef3c7] disabled:opacity-50 tabular-nums"
+                        >
+                          <Sparkles className="w-3 h-3" />
+                          পাতা {enToBnDigits(ps.pageNumber)} [{ps.unknownCids!.join(", ")}] — AI
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
 
             {currentThumb ? (
@@ -728,10 +972,88 @@ export function PdfExtractorPanel({
                   </span>
                 </>
               ) : null}
+              {duplicateIds.size > 0 ? (
+                <>
+                  <span aria-hidden="true" className="mx-1.5">
+                    ·
+                  </span>
+                  <span className="text-[#b91c1c] font-medium">
+                    {enToBnDigits(duplicateIds.size)}টি ডুপ্লিকেট
+                  </span>
+                </>
+              ) : null}
+              {savedAt ? (
+                <>
+                  <span aria-hidden="true" className="mx-1.5">
+                    ·
+                  </span>
+                  <span className="text-[#6b7670]">
+                    ব্রাউজারে সংরক্ষিত{" "}
+                    {new Date(savedAt).toLocaleTimeString("bn-BD", {
+                      hour: "2-digit",
+                      minute: "2-digit",
+                    })}
+                  </span>
+                </>
+              ) : null}
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {duplicateIds.size > 0 ? (
+              <button
+                type="button"
+                onClick={() => {
+                  const { cleaned, removedCount } =
+                    removeDuplicateVoters(voters);
+                  onApplyExtracted(cleaned, voterArea, "replace");
+                  setOnlyDuplicates(false);
+                  setStatusMsg(
+                    `${enToBnDigits(removedCount)}টি ডুপ্লিকেট ভোটার বাদ দেওয়া হয়েছে।`
+                  );
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#fecaca] bg-[#fef2f2] text-xs font-medium text-[#b91c1c] hover:bg-[#fee2e2] whitespace-nowrap"
+              >
+                ডুপ্লিকেট মুছুন
+              </button>
+            ) : null}
+            {voters.length > 0 ? (
+              confirmClear ? (
+                <div className="inline-flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClearAll();
+                      setConfirmClear(false);
+                      setPdfDoc(null);
+                      setPageStates([]);
+                      setCurrentThumb("");
+                      setFileName("");
+                      setTotalPages(0);
+                      setStatusMsg("তালিকা খালি করা হয়েছে।");
+                    }}
+                    className="px-2.5 py-1.5 rounded-lg bg-[#b91c1c] text-white text-xs font-medium whitespace-nowrap"
+                  >
+                    নিশ্চিত মুছুন
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmClear(false)}
+                    className="px-2 py-1.5 rounded-lg border border-[#cfd8d2] text-xs text-[#526058] whitespace-nowrap"
+                  >
+                    বাতিল
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmClear(true)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#cfd8d2] text-xs font-medium text-[#526058] hover:text-[#b91c1c] hover:border-[#fecaca] whitespace-nowrap"
+                >
+                  খালি করুন
+                </button>
+              )
+            ) : null}
             <button
               type="button"
               onClick={handleAddRow}
@@ -774,11 +1096,11 @@ export function PdfExtractorPanel({
             <button
               type="button"
               disabled={!voters.length}
-              onClick={() => downloadExcelFile(voters, voterArea)}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#cfd8d2] text-xs font-medium text-[#16201a] hover:bg-[#f4f6f4] disabled:opacity-40 whitespace-nowrap"
+              onClick={() => setShowExportModal(true)}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#0b6b3a] bg-[#eff7f2] text-xs font-medium text-[#0b6b3a] hover:bg-[#dff0e6] disabled:opacity-40 whitespace-nowrap"
             >
               <FileSpreadsheet className="w-3.5 h-3.5" />
-              Excel
+              Excel এক্সপোর্ট
             </button>
             <button
               type="button"
@@ -913,15 +1235,84 @@ export function PdfExtractorPanel({
                 />
               </div>
 
-              <label className="inline-flex items-center gap-2 text-xs text-[#3b4740] cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={onlyUnclear}
-                  onChange={(e) => setOnlyUnclear(e.target.checked)}
-                  className="accent-[#b45309]"
-                />
-                শুধু অস্পষ্ট [?] দেখান
-              </label>
+              <div className="flex flex-wrap items-center gap-3">
+                <label className="inline-flex items-center gap-2 text-xs text-[#3b4740] cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={onlyUnclear}
+                    onChange={(e) => setOnlyUnclear(e.target.checked)}
+                    className="accent-[#b45309]"
+                  />
+                  শুধু অস্পষ্ট [?] দেখান
+                </label>
+
+                <label className="inline-flex items-center gap-2 text-xs text-[#3b4740] cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={onlyDuplicates}
+                    onChange={(e) => setOnlyDuplicates(e.target.checked)}
+                    className="accent-[#b91c1c]"
+                  />
+                  শুধু ডুপ্লিকেট ({enToBnDigits(duplicateIds.size)})
+                </label>
+
+                {addingColumn ? (
+                  <div className="inline-flex items-center gap-1">
+                    <input
+                      type="text"
+                      autoFocus
+                      value={newColumnDraft}
+                      onChange={(e) => setNewColumnDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && newColumnDraft.trim()) {
+                          e.preventDefault();
+                          onAddCustomColumn(newColumnDraft.trim());
+                          setNewColumnDraft("");
+                          setAddingColumn(false);
+                        } else if (e.key === "Escape") {
+                          setAddingColumn(false);
+                          setNewColumnDraft("");
+                        }
+                      }}
+                      placeholder="কলামের নাম (যেমন: মোবাইল)"
+                      className="w-36 px-2 py-1 rounded-lg border border-[#0b6b3a] text-xs bg-white focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      disabled={!newColumnDraft.trim()}
+                      onClick={() => {
+                        if (!newColumnDraft.trim()) return;
+                        onAddCustomColumn(newColumnDraft.trim());
+                        setNewColumnDraft("");
+                        setAddingColumn(false);
+                      }}
+                      className="px-2 py-1 rounded-lg bg-[#0b6b3a] text-white text-xs font-medium disabled:opacity-40"
+                    >
+                      যোগ
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAddingColumn(false);
+                        setNewColumnDraft("");
+                      }}
+                      className="p-1 text-[#526058] hover:text-[#16201a]"
+                      aria-label="বাতিল"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setAddingColumn(true)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[#cfd8d2] text-xs font-medium text-[#0b6b3a] hover:bg-[#eff7f2] hover:border-[#0b6b3a] whitespace-nowrap"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    কাস্টম কলাম
+                  </button>
+                )}
+              </div>
             </div>
 
             {visibleRows.length === 0 ? (
@@ -941,38 +1332,91 @@ export function PdfExtractorPanel({
                           {col.label}
                         </th>
                       ))}
+                      {customColumns.map((colName) => (
+                        <th
+                          key={`custom_${colName}`}
+                          className="px-2 py-2 font-semibold whitespace-nowrap min-w-[130px] bg-[#eff7f2] text-[#0b6b3a]"
+                        >
+                          <div className="flex items-center justify-between gap-1">
+                            <span>{colName}</span>
+                            <button
+                              type="button"
+                              onClick={() => onRemoveCustomColumn(colName)}
+                              title={`"${colName}" কলাম মুছুন`}
+                              className="p-0.5 text-[#526058] hover:text-[#b91c1c]"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          </div>
+                        </th>
+                      ))}
                       <th className="px-2 py-2 w-16 text-center"></th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#eef1ef]">
-                    {visibleRows.map((row) => (
-                      <tr key={row.id} className="hover:bg-[#f9fbf9]">
-                        {COLUMNS.map((col) => {
-                          const val = String(row[col.key] ?? "");
-                          const unclear = val.includes("[?]");
-                          return (
-                            <td key={col.key} className="p-1">
-                              <input
-                                type="text"
-                                value={val}
-                                onChange={(e) =>
-                                  onUpdateRow(row.id, col.key, e.target.value)
-                                }
-                                className={`w-full px-1.5 py-1 rounded border text-xs bg-transparent focus:outline-none focus:bg-white ${
-                                  col.key === "serial" ||
-                                  col.key === "voterNo" ||
-                                  col.key === "dob"
-                                    ? "tabular-nums"
-                                    : ""
-                                } ${
-                                  unclear
-                                    ? "border-[#f59e0b] bg-[#fffbeb] text-[#92400e]"
-                                    : "border-transparent focus:border-[#0b6b3a] text-[#16201a]"
-                                }`}
-                              />
-                            </td>
-                          );
-                        })}
+                    {visibleRows.map((row) => {
+                      const isDup = duplicateIds.has(row.id);
+                      return (
+                        <tr
+                          key={row.id}
+                          className={
+                            isDup
+                              ? "bg-[#fef2f2]/60 hover:bg-[#fef2f2]"
+                              : "hover:bg-[#f9fbf9]"
+                          }
+                        >
+                          {COLUMNS.map((col) => {
+                            const val = row[col.key] ?? "";
+                            const unclear = val.includes("[?]");
+                            const dupCell = isDup && col.key === "voterNo";
+                            return (
+                              <td key={col.key} className="p-1">
+                                <input
+                                  type="text"
+                                  value={val}
+                                  onChange={(e) =>
+                                    onUpdateRow(row.id, col.key, e.target.value)
+                                  }
+                                  className={`w-full px-1.5 py-1 rounded border text-xs bg-transparent focus:outline-none focus:bg-white ${
+                                    col.key === "serial" ||
+                                    col.key === "voterNo" ||
+                                    col.key === "dob"
+                                      ? "tabular-nums"
+                                      : ""
+                                  } ${
+                                    dupCell
+                                      ? "border-[#ef4444] bg-[#fef2f2] text-[#991b1b] font-medium"
+                                      : unclear
+                                        ? "border-[#f59e0b] bg-[#fffbeb] text-[#92400e]"
+                                        : "border-transparent focus:border-[#0b6b3a] text-[#16201a]"
+                                  }`}
+                                />
+                              </td>
+                            );
+                          })}
+                          {customColumns.map((colName) => {
+                            const val = row.customFields?.[colName] ?? "";
+                            return (
+                              <td
+                                key={`custom_${colName}`}
+                                className="p-1 bg-[#f7fbf8]"
+                              >
+                                <input
+                                  type="text"
+                                  value={val}
+                                  onChange={(e) =>
+                                    onUpdateCustomField(
+                                      row.id,
+                                      colName,
+                                      e.target.value
+                                    )
+                                  }
+                                  placeholder="—"
+                                  className="w-full px-1.5 py-1 rounded border border-transparent focus:border-[#0b6b3a] text-xs bg-transparent focus:outline-none focus:bg-white text-[#16201a]"
+                                />
+                              </td>
+                            );
+                          })}
                         <td className="p-1 text-center whitespace-nowrap">
                           {pdfDoc && row.pageNumber ? (
                             <button
@@ -993,8 +1437,9 @@ export function PdfExtractorPanel({
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
                         </td>
-                      </tr>
-                    ))}
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -1047,6 +1492,21 @@ export function PdfExtractorPanel({
           </div>
         </div>
       ) : null}
+
+      <ExcelExportModal
+        open={showExportModal}
+        voters={voters}
+        visibleRows={visibleRows}
+        duplicateCount={duplicateIds.size}
+        hasActiveFilter={hasActiveFilter}
+        customColumns={customColumns}
+        voterArea={voterArea}
+        slipConfig={slipConfig}
+        onAddCustomColumn={onAddCustomColumn}
+        onRemoveCustomColumn={onRemoveCustomColumn}
+        onClose={() => setShowExportModal(false)}
+        onExported={(msg) => setStatusMsg(msg)}
+      />
     </div>
   );
 }
