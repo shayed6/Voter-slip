@@ -685,7 +685,9 @@ export async function extractVoterPageLocally(
     const items = Array.isArray(glyphArg) ? glyphArg : [];
     for (const item of items) {
       if (item && typeof item === "object" && "originalCharCode" in item) {
-        const cid = Number((item as { originalCharCode?: unknown }).originalCharCode);
+        const rawCid = (item as { originalCharCode?: unknown }).originalCharCode;
+        if (rawCid === undefined || rawCid === null) continue;
+        const cid = Number(rawCid);
         if (!Number.isFinite(cid)) continue;
         colGlyphs[colIdx].push({
           cid,
@@ -712,6 +714,26 @@ export async function extractVoterPageLocally(
         });
         break;
       case OPS.restore: {
+        const prev = stack.pop();
+        if (prev) {
+          ctm = prev.ctm;
+          fontSize = prev.fontSize;
+          leading = prev.leading;
+        }
+        break;
+      }
+      case OPS.paintFormXObjectBegin: {
+        stack.push({
+          ctm: [...ctm] as Mat6,
+          fontSize,
+          leading,
+        });
+        if (Array.isArray(args) && Array.isArray(args[0]) && args[0].length >= 6) {
+          ctm = multiplyMatrix(ctm, toMat6(args[0]));
+        }
+        break;
+      }
+      case OPS.paintFormXObjectEnd: {
         const prev = stack.pop();
         if (prev) {
           ctm = prev.ctm;

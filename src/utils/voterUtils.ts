@@ -475,11 +475,7 @@ function computeColumnWidths(data: string[][]): Array<{ wch: number }> {
   return widths;
 }
 
-export function buildVoterExcelBlob(options: ExcelExportOptions): {
-  blob: Blob;
-  filename: string;
-  sizeBytes: number;
-} {
+export function exportVotersToExcel(options: ExcelExportOptions): void {
   const {
     rows,
     area,
@@ -550,27 +546,7 @@ export function buildVoterExcelBlob(options: ExcelExportOptions): {
     XLSX.utils.book_append_sheet(wb, infoWs, "প্রার্থী ও কেন্দ্র");
   }
 
-  const out = XLSX.write(wb, { bookType: "xlsx", type: "array" }) as ArrayBuffer;
-  const blob = new Blob([out], {
-    type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-  });
-  return { blob, filename: safeFilename, sizeBytes: blob.size };
-}
-
-export function triggerBlobDownload(blob: Blob, filename: string): void {
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
-
-export function exportVotersToExcel(options: ExcelExportOptions): void {
-  const { blob, filename } = buildVoterExcelBlob(options);
-  triggerBlobDownload(blob, filename);
+  XLSX.writeFile(wb, safeFilename);
 }
 
 export function downloadExcelFile(

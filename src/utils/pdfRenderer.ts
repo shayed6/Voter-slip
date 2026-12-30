@@ -8,7 +8,10 @@ export type LoadedPdfDocument = pdfjsLib.PDFDocumentProxy;
 
 export async function loadPdfFromFile(file: File): Promise<LoadedPdfDocument> {
   const data = await file.arrayBuffer();
-  const loadingTask = pdfjsLib.getDocument({ data });
+  const loadingTask = pdfjsLib.getDocument({
+    data,
+    fontExtraProperties: true,
+  });
   return await loadingTask.promise;
 }
 
