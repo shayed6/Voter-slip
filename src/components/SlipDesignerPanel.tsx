@@ -20,6 +20,7 @@ import type {
   WatermarkMode,
 } from "../types.ts";
 import { bnToEnDigits, enToBnDigits } from "../utils/voterUtils.ts";
+import { optimizeSlipImage } from "../utils/imageOptimize.ts";
 import { SlipSheet } from "./SlipSheet.tsx";
 import { ProfileSwitcherBar } from "./ProfileSwitcherBar.tsx";
 
@@ -130,27 +131,36 @@ export function SlipDesignerPanel({
   const [rangeEnd, setRangeEnd] = useState("");
   const [previewPage, setPreviewPage] = useState(1);
   const [previewWindowSize, setPreviewWindowSize] = useState<number>(2);
-  const [selectedBatch, setSelectedBatch] = useState<number | "all">("all");
+  const [selectedBatch, setSelectedBatch] = useState<number | "all">(0);
+  const prevBatchCountRef = useRef<number>(1);
   const photoRef = useRef<HTMLInputElement>(null);
   const symbolRef = useRef<HTMLInputElement>(null);
   const wmRef = useRef<HTMLInputElement>(null);
 
-  const handleImageFile = (
+  const handleImageFile = async (
     key: keyof SlipImages,
     file: File | undefined,
     alsoSetWatermarkCustom = false
   ) => {
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === "string") {
-        onChangeImage(key, reader.result);
-        if (alsoSetWatermarkCustom) {
-          onChangeConfig({ watermarkMode: "custom" });
-        }
+    try {
+      const optimized = await optimizeSlipImage(file, key);
+      onChangeImage(key, optimized);
+      if (alsoSetWatermarkCustom) {
+        onChangeConfig({ watermarkMode: "custom" });
       }
-    };
-    reader.readAsDataURL(file);
+    } catch {
+      const reader = new FileReader();
+      reader.onload = () => {
+        if (typeof reader.result === "string") {
+          onChangeImage(key, reader.result);
+          if (alsoSetWatermarkCustom) {
+            onChangeConfig({ watermarkMode: "custom" });
+          }
+        }
+      };
+      reader.readAsDataURL(file);
+    }
   };
 
   const filteredVoters = useMemo(() => {
@@ -200,9 +210,18 @@ export function SlipDesignerPanel({
     setPreviewPage((prev) => Math.max(1, Math.min(prev, batchTotalPages)));
   }, [batchTotalPages]);
 
+  // Automatically switch to the first fast 10-page batch when a large PDF loads
+  useEffect(() => {
+    if (prevBatchCountRef.current <= 1 && batchCount > 1) {
+      setSelectedBatch(0);
+      setPreviewPage(1);
+    }
+    prevBatchCountRef.current = batchCount;
+  }, [batchCount]);
+
   useEffect(() => {
     if (selectedBatch !== "all" && selectedBatch >= batchCount) {
-      setSelectedBatch("all");
+      setSelectedBatch(batchCount > 1 ? 0 : "all");
     }
   }, [selectedBatch, batchCount]);
 
@@ -1000,6 +1019,11 @@ export function SlipDesignerPanel({
                   </button>
                 );
               })}
+              {selectedBatch === "all" && totalPages > 20 ? (
+                <span className="text-[11px] text-[#b45309] ml-1">
+                  দ্রুত প্রিন্ট/PDF ডাউনলোডের জন্য ১০ পাতার ব্যাচ নির্বাচন করুন।
+                </span>
+              ) : null}
             </div>
           ) : null}
 

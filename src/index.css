@@ -107,10 +107,19 @@
     "ap";
   overflow: hidden;
   border-radius: var(--br, 0px);
+  contain: layout paint;
 }
 
 .slip-sheet.double-border .slip-card {
   padding: calc(0.42em + var(--bw, 1.5px) + 4px);
+}
+
+.slip-border-css {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 5;
+  box-sizing: border-box;
 }
 
 .slip-border-svg {

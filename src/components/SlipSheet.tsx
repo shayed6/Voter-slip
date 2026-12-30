@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useState } from "react";
 import { Scissors } from "lucide-react";
 import type {
   BorderPattern,
@@ -7,7 +7,11 @@ import type {
   SlipImages,
   VoterRow,
 } from "../types.ts";
-import { enToBnDigits, generateQrDataUrl } from "../utils/voterUtils.ts";
+import {
+  enToBnDigits,
+  generateQrDataUrl,
+  getCachedQrDataUrl,
+} from "../utils/voterUtils.ts";
 
 interface SlipSheetProps {
   voters: VoterRow[];
@@ -20,11 +24,18 @@ interface SlipSheetProps {
 const SVG_DASH_MAP: Partial<
   Record<BorderPattern, { dasharray: string; linecap?: "round" | "butt" }>
 > = {
-  dashed: { dasharray: "6 4" },
   "dashed-wide": { dasharray: "13 7" },
   "dashed-fine": { dasharray: "3.5 3" },
-  dotted: { dasharray: "1 4.5", linecap: "round" },
   "dotted-dense": { dasharray: "0.8 2.8", linecap: "round" },
+};
+
+const CSS_BORDER_STYLE_MAP: Partial<
+  Record<BorderPattern, "solid" | "dashed" | "dotted" | "double">
+> = {
+  solid: "solid",
+  dashed: "dashed",
+  dotted: "dotted",
+  double: "double",
 };
 
 function SlipBorderOverlay({
@@ -41,44 +52,28 @@ function SlipBorderOverlay({
   if (pattern === "none") return null;
 
   const w = Math.max(0.5, Math.min(4, widthPx));
-  const half = w / 2;
 
-  if (pattern === "double") {
-    const outerInset = half;
-    const innerInset = half + Math.max(2, w + 1);
+  // Pure CSS borders render dramatically faster than SVG rects in browser print/PDF engines
+  const cssStyle = CSS_BORDER_STYLE_MAP[pattern];
+  if (cssStyle) {
+    const borderWidth = pattern === "double" ? Math.max(3, w * 2) : w;
     return (
-      <svg className="slip-border-svg" aria-hidden="true">
-        <rect
-          x={outerInset}
-          y={outerInset}
-          rx={radiusPx}
-          ry={radiusPx}
-          fill="none"
-          stroke={color}
-          strokeWidth={Math.max(0.8, w * 0.75)}
-          style={{
-            width: `calc(100% - ${outerInset * 2}px)`,
-            height: `calc(100% - ${outerInset * 2}px)`,
-          }}
-        />
-        <rect
-          x={innerInset}
-          y={innerInset}
-          rx={Math.max(0, radiusPx - 2)}
-          ry={Math.max(0, radiusPx - 2)}
-          fill="none"
-          stroke={color}
-          strokeWidth={Math.max(0.75, w * 0.65)}
-          style={{
-            width: `calc(100% - ${innerInset * 2}px)`,
-            height: `calc(100% - ${innerInset * 2}px)`,
-          }}
-        />
-      </svg>
+      <div
+        className="slip-border-css"
+        aria-hidden="true"
+        style={{
+          borderWidth: `${borderWidth}px`,
+          borderStyle: cssStyle,
+          borderColor: color,
+          borderRadius: `${radiusPx}px`,
+        }}
+      />
     );
   }
 
   const dashSpec = SVG_DASH_MAP[pattern];
+  if (!dashSpec) return null;
+  const half = w / 2;
   return (
     <svg className="slip-border-svg" aria-hidden="true">
       <rect
@@ -89,8 +84,8 @@ function SlipBorderOverlay({
         fill="none"
         stroke={color}
         strokeWidth={w}
-        strokeDasharray={dashSpec?.dasharray}
-        strokeLinecap={dashSpec?.linecap}
+        strokeDasharray={dashSpec.dasharray}
+        strokeLinecap={dashSpec.linecap}
         style={{
           width: `calc(100% - ${w}px)`,
           height: `calc(100% - ${w}px)`,
@@ -145,12 +140,19 @@ function SlipQrImage({
   row: VoterRow;
   config: SlipConfig;
 }) {
-  const [src, setSrc] = useState("");
+  const [src, setSrc] = useState(() =>
+    config.qrMode === "off" ? "" : getCachedQrDataUrl(config.qrMode, row, config)
+  );
 
   useEffect(() => {
     let active = true;
     if (config.qrMode === "off") {
-      setSrc("");
+      if (src) setSrc("");
+      return;
+    }
+    const cached = getCachedQrDataUrl(config.qrMode, row, config);
+    if (cached) {
+      if (src !== cached) setSrc(cached);
       return;
     }
     void generateQrDataUrl(config.qrMode, row, config).then((url) => {
@@ -178,6 +180,142 @@ function SlipQrImage({
     />
   );
 }
+
+interface SlipCardProps {
+  voter: VoterRow;
+  config: SlipConfig;
+  images: SlipImages;
+  watermarkSrc: string;
+  activeBorderPattern: BorderPattern;
+  activeBorderWidth: number;
+  activeBorderColor: string;
+  activeBorderRadius: number;
+  activeCutMarks: CutMarkStyle;
+}
+
+const SlipCard = memo(function SlipCard({
+  voter,
+  config,
+  images,
+  watermarkSrc,
+  activeBorderPattern,
+  activeBorderWidth,
+  activeBorderColor,
+  activeBorderRadius,
+  activeCutMarks,
+}: SlipCardProps) {
+  const { show } = config;
+  const lineOne: string[] = [];
+  if (show.serial && voter.serial) {
+    lineOne.push(`ক্র. নং: ${voter.serial}`);
+  }
+  if (show.voterNo && voter.voterNo) {
+    lineOne.push(`ভোটার নং: ${voter.voterNo}`);
+  }
+
+  return (
+    <div className="slip-cell">
+      <div className="slip-card">
+        <SlipBorderOverlay
+          pattern={activeBorderPattern}
+          widthPx={activeBorderWidth}
+          color={activeBorderColor}
+          radiusPx={activeBorderRadius}
+        />
+
+        {watermarkSrc ? (
+          <div
+            className="slip-wm"
+            style={{ opacity: config.watermarkOpacity / 100 }}
+          >
+            <img src={watermarkSrc} alt="" referrerPolicy="no-referrer" />
+          </div>
+        ) : config.watermarkMode === "text" && config.watermarkText ? (
+          <div
+            className="slip-wm"
+            style={{ opacity: config.watermarkOpacity / 100 }}
+          >
+            <span>{config.watermarkText}</span>
+          </div>
+        ) : null}
+
+        <div className="slip-hd">{config.electionTitle}</div>
+
+        <div className="slip-top">
+          {images.photo ? (
+            <img
+              className="slip-ph"
+              src={images.photo}
+              alt="প্রার্থীর ছবি"
+              referrerPolicy="no-referrer"
+            />
+          ) : (
+            <div className="slip-ph">প্রার্থীর ছবি</div>
+          )}
+
+          <div className="slip-mid">
+            <div className="slip-nm">{config.candidateName}</div>
+            {config.designation ? (
+              <div className="slip-ds">{config.designation}</div>
+            ) : null}
+            {config.markName ? (
+              <div className="slip-sl">{config.markName} মার্কায় ভোট দিন</div>
+            ) : null}
+            {config.slogan ? (
+              <div className="slip-sg">{config.slogan}</div>
+            ) : null}
+          </div>
+
+          {images.symbol ? (
+            <img
+              className="slip-sym"
+              src={images.symbol}
+              alt="নির্বাচনী প্রতীক"
+              referrerPolicy="no-referrer"
+            />
+          ) : (
+            <div className="slip-sym">প্রতীক</div>
+          )}
+        </div>
+
+        <div className="slip-info">
+          <div className="slip-info-body">
+            <SlipQrImage row={voter} config={config} />
+            {lineOne.length > 0 ? <div>{lineOne.join(" | ")}</div> : null}
+            {show.name && voter.name ? (
+              <div>
+                নাম: <strong>{voter.name}</strong>
+              </div>
+            ) : null}
+            {show.father && voter.father ? <div>পিতা: {voter.father}</div> : null}
+            {show.mother && voter.mother ? <div>মাতা: {voter.mother}</div> : null}
+            {show.occupation && voter.occupation ? (
+              <div>পেশা: {voter.occupation}</div>
+            ) : null}
+            {show.dob && voter.dob ? <div>জন্ম তারিখ: {voter.dob}</div> : null}
+            {show.address && voter.address ? (
+              <div>ঠিকানা: {voter.address}</div>
+            ) : null}
+            {show.area && config.voterArea ? (
+              <div>ভোটার এলাকা: {config.voterArea}</div>
+            ) : null}
+          </div>
+        </div>
+
+        <div className="slip-ft">
+          <span>ভোটকেন্দ্র: {config.centerName}</span>
+          {config.electionDate ? (
+            <span>ভোটের তারিখ: {config.electionDate}</span>
+          ) : null}
+        </div>
+
+        {config.appeal ? <div className="slip-ap">{config.appeal}</div> : null}
+      </div>
+
+      <SlipCutMarks style={activeCutMarks} />
+    </div>
+  );
+});
 
 export function SlipSheet({
   voters,
@@ -266,135 +404,20 @@ export function SlipSheet({
             className={`slip-sheet l${config.layout}${show.cutLine ? "" : " nocut"}${activeBorderPattern === "double" ? " double-border" : ""}${densityClass}`}
             style={sheetStyle}
           >
-            {pageVoters.map((voter) => {
-              const lineOne: string[] = [];
-              if (show.serial && voter.serial) {
-                lineOne.push(`ক্র. নং: ${voter.serial}`);
-              }
-              if (show.voterNo && voter.voterNo) {
-                lineOne.push(`ভোটার নং: ${voter.voterNo}`);
-              }
-
-              return (
-                <div key={voter.id} className="slip-cell">
-                  <div className="slip-card">
-                    <SlipBorderOverlay
-                      pattern={activeBorderPattern}
-                      widthPx={activeBorderWidth}
-                      color={activeBorderColor}
-                      radiusPx={activeBorderRadius}
-                    />
-
-                    {watermarkSrc ? (
-                      <div
-                        className="slip-wm"
-                        style={{ opacity: config.watermarkOpacity / 100 }}
-                      >
-                        <img
-                          src={watermarkSrc}
-                          alt=""
-                          referrerPolicy="no-referrer"
-                        />
-                      </div>
-                    ) : config.watermarkMode === "text" &&
-                      config.watermarkText ? (
-                      <div
-                        className="slip-wm"
-                        style={{ opacity: config.watermarkOpacity / 100 }}
-                      >
-                        <span>{config.watermarkText}</span>
-                      </div>
-                    ) : null}
-
-                    <div className="slip-hd">{config.electionTitle}</div>
-
-                    <div className="slip-top">
-                      {images.photo ? (
-                        <img
-                          className="slip-ph"
-                          src={images.photo}
-                          alt="প্রার্থীর ছবি"
-                          referrerPolicy="no-referrer"
-                        />
-                      ) : (
-                        <div className="slip-ph">প্রার্থীর ছবি</div>
-                      )}
-
-                      <div className="slip-mid">
-                        <div className="slip-nm">{config.candidateName}</div>
-                        {config.designation ? (
-                          <div className="slip-ds">{config.designation}</div>
-                        ) : null}
-                        {config.markName ? (
-                          <div className="slip-sl">
-                            {config.markName} মার্কায় ভোট দিন
-                          </div>
-                        ) : null}
-                        {config.slogan ? (
-                          <div className="slip-sg">{config.slogan}</div>
-                        ) : null}
-                      </div>
-
-                      {images.symbol ? (
-                        <img
-                          className="slip-sym"
-                          src={images.symbol}
-                          alt="নির্বাচনী প্রতীক"
-                          referrerPolicy="no-referrer"
-                        />
-                      ) : (
-                        <div className="slip-sym">প্রতীক</div>
-                      )}
-                    </div>
-
-                    <div className="slip-info">
-                      <div className="slip-info-body">
-                        <SlipQrImage row={voter} config={config} />
-                        {lineOne.length > 0 ? (
-                          <div>{lineOne.join(" | ")}</div>
-                        ) : null}
-                        {show.name && voter.name ? (
-                          <div>
-                            নাম: <strong>{voter.name}</strong>
-                          </div>
-                        ) : null}
-                        {show.father && voter.father ? (
-                          <div>পিতা: {voter.father}</div>
-                        ) : null}
-                        {show.mother && voter.mother ? (
-                          <div>মাতা: {voter.mother}</div>
-                        ) : null}
-                        {show.occupation && voter.occupation ? (
-                          <div>পেশা: {voter.occupation}</div>
-                        ) : null}
-                        {show.dob && voter.dob ? (
-                          <div>জন্ম তারিখ: {voter.dob}</div>
-                        ) : null}
-                        {show.address && voter.address ? (
-                          <div>ঠিকানা: {voter.address}</div>
-                        ) : null}
-                        {show.area && config.voterArea ? (
-                          <div>ভোটার এলাকা: {config.voterArea}</div>
-                        ) : null}
-                      </div>
-                    </div>
-
-                    <div className="slip-ft">
-                      <span>ভোটকেন্দ্র: {config.centerName}</span>
-                      {config.electionDate ? (
-                        <span>ভোটের তারিখ: {config.electionDate}</span>
-                      ) : null}
-                    </div>
-
-                    {config.appeal ? (
-                      <div className="slip-ap">{config.appeal}</div>
-                    ) : null}
-                  </div>
-
-                  <SlipCutMarks style={activeCutMarks} />
-                </div>
-              );
-            })}
+            {pageVoters.map((voter) => (
+              <SlipCard
+                key={voter.id}
+                voter={voter}
+                config={config}
+                images={images}
+                watermarkSrc={watermarkSrc}
+                activeBorderPattern={activeBorderPattern}
+                activeBorderWidth={activeBorderWidth}
+                activeBorderColor={activeBorderColor}
+                activeBorderRadius={activeBorderRadius}
+                activeCutMarks={activeCutMarks}
+              />
+            ))}
           </div>
         </div>
       ))}

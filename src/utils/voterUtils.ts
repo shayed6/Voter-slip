@@ -604,6 +604,7 @@ export function downloadCsvFile(
 }
 
 const qrCache = new Map<string, string>();
+const MAX_QR_CACHE = 4000;
 
 export function buildQrPayloadText(
   mode: QrMode,
@@ -625,24 +626,28 @@ export function buildQrPayloadText(
         .replace(/\{নং\}/g, row.voterNo);
 }
 
-export async function generateQrDataUrl(
+export function getCachedQrDataUrl(
   mode: QrMode,
   row: VoterRow,
   config: SlipConfig
-): Promise<string> {
+): string {
   const text = buildQrPayloadText(mode, row, config);
   if (!text.trim()) return "";
+  return qrCache.get(text) ?? "";
+}
 
+async function generateQrFromText(text: string): Promise<string> {
+  if (!text.trim()) return "";
   const cached = qrCache.get(text);
   if (cached) return cached;
 
   try {
     const url = await QRCode.toDataURL(text, {
-      width: 140,
+      width: 96,
       margin: 1,
       errorCorrectionLevel: "M",
     });
-    if (qrCache.size > 2000) {
+    if (qrCache.size >= MAX_QR_CACHE) {
       qrCache.clear();
     }
     qrCache.set(text, url);
@@ -652,14 +657,39 @@ export async function generateQrDataUrl(
   }
 }
 
+export async function generateQrDataUrl(
+  mode: QrMode,
+  row: VoterRow,
+  config: SlipConfig
+): Promise<string> {
+  const text = buildQrPayloadText(mode, row, config);
+  return generateQrFromText(text);
+}
+
 export async function prewarmQrCodes(
   voters: VoterRow[],
   config: SlipConfig
 ): Promise<void> {
-  if (config.qrMode === "off") return;
-  await Promise.all(
-    voters.map((row) => generateQrDataUrl(config.qrMode, row, config))
-  );
+  if (config.qrMode === "off" || voters.length === 0) return;
+
+  // Deduplicate payloads (huge win for static custom QR links) and skip cached items
+  const pendingTexts = new Set<string>();
+  for (const row of voters) {
+    const text = buildQrPayloadText(config.qrMode, row, config);
+    if (text.trim() && !qrCache.has(text)) {
+      pendingTexts.add(text);
+    }
+  }
+
+  const queue = Array.from(pendingTexts);
+  const CHUNK_SIZE = 20;
+  for (let i = 0; i < queue.length; i += CHUNK_SIZE) {
+    const chunk = queue.slice(i, i + CHUNK_SIZE);
+    await Promise.all(chunk.map((t) => generateQrFromText(t)));
+    if (i + CHUNK_SIZE < queue.length) {
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    }
+  }
 }
 
 export function bnToEnDigits(input: string): string {

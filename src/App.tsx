@@ -23,6 +23,7 @@ import {
   savePersistedProfiles,
   savePersistedVoters,
 } from "./utils/storage.ts";
+import { optimizeDataUrl } from "./utils/imageOptimize.ts";
 import { PdfExtractorPanel } from "./components/PdfExtractorPanel.tsx";
 import { SlipDesignerPanel } from "./components/SlipDesignerPanel.tsx";
 
@@ -147,11 +148,36 @@ export default function App() {
         setConfig(mergeConfig(state.config));
       }
       if (state.images) {
+        const rawPhoto = state.images.photo ?? "";
+        const rawSymbol = state.images.symbol ?? "";
+        const rawWm = state.images.watermark ?? "";
         setImages({
-          photo: state.images.photo ?? "",
-          symbol: state.images.symbol ?? "",
-          watermark: state.images.watermark ?? "",
+          photo: rawPhoto,
+          symbol: rawSymbol,
+          watermark: rawWm,
         });
+        // Silently compress previously stored oversized base64 images for fast printing
+        const MAX_RAW_LEN = 220_000;
+        if (
+          rawPhoto.length > MAX_RAW_LEN ||
+          rawSymbol.length > MAX_RAW_LEN ||
+          rawWm.length > MAX_RAW_LEN
+        ) {
+          void Promise.all([
+            rawPhoto.length > MAX_RAW_LEN
+              ? optimizeDataUrl(rawPhoto, 340, true)
+              : Promise.resolve(rawPhoto),
+            rawSymbol.length > MAX_RAW_LEN
+              ? optimizeDataUrl(rawSymbol, 380, false)
+              : Promise.resolve(rawSymbol),
+            rawWm.length > MAX_RAW_LEN
+              ? optimizeDataUrl(rawWm, 380, false)
+              : Promise.resolve(rawWm),
+          ]).then(([photo, symbol, watermark]) => {
+            if (!active) return;
+            setImages({ photo, symbol, watermark });
+          });
+        }
       }
       if (Array.isArray(state.profiles)) {
         setProfiles(state.profiles);
@@ -391,7 +417,7 @@ export default function App() {
     // Safety fallback in case browser doesn't emit afterprint reliably
     setTimeout(() => {
       setIsPreparingPrint(false);
-    }, 600);
+    }, 1500);
   };
 
   return (
