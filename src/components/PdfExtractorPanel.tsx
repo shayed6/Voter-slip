@@ -24,11 +24,14 @@ import {
 } from "../utils/pdfRenderer.ts";
 import { extractVoterPageLocally } from "../utils/cidDecoder.ts";
 import {
+  ALL_STANDARD_FIELDS,
   applyReplacementMap,
+  buildVoterExcelBlob,
   countUnclearFields,
   downloadCsvFile,
   downloadTextFile,
   enToBnDigits,
+  exportVotersToExcel,
   findDuplicateVoterIds,
   formatDatasetToPipeText,
   generateRowId,
@@ -37,6 +40,7 @@ import {
   removeDuplicateVoters,
   rowHasUnclear,
   scanUnknownGlyphs,
+  triggerBlobDownload,
   type VoterStringField,
 } from "../utils/voterUtils.ts";
 import { ExcelExportModal } from "./ExcelExportModal.tsx";
@@ -112,6 +116,14 @@ export function PdfExtractorPanel({
   const [activeDrag, setActiveDrag] = useState(false);
   const [currentThumb, setCurrentThumb] = useState("");
   const [currentThumbPage, setCurrentThumbPage] = useState<number | null>(null);
+  const [autoExcelDownload, setAutoExcelDownload] = useState(true);
+  const [convertedExcel, setConvertedExcel] = useState<{
+    blob: Blob;
+    filename: string;
+    sizeLabel: string;
+    rowCount: number;
+    downloaded: boolean;
+  } | null>(null);
 
   const [showFixer, setShowFixer] = useState(false);
   const [showExportModal, setShowExportModal] = useState(false);
@@ -187,8 +199,9 @@ export function PdfExtractorPanel({
         setFileName(file.name);
         setFileSizeMb((file.size / (1024 * 1024)).toFixed(2));
         setTotalPages(doc.numPages);
+        setConvertedExcel(null);
         setIsLoadingFile(false);
-        await runExtractAllPages(doc);
+        await runExtractAllPages(doc, file.name);
       } catch {
         setErrorMsg(
           "PDF ফাইলটি খোলা যায়নি। ফাইলটি পাসওয়ার্ড-সুরক্ষিত বা নষ্ট হতে পারে।"
@@ -212,6 +225,7 @@ export function PdfExtractorPanel({
         setTotalPages(0);
         setPageStates([]);
         setCurrentThumb("");
+        setConvertedExcel(null);
         setFileName(file.name);
         setFileSizeMb((file.size / (1024 * 1024)).toFixed(2));
         onApplyExtracted(
@@ -290,13 +304,53 @@ export function PdfExtractorPanel({
     };
   };
 
+  const buildAndStoreConvertedExcel = (
+    rows: VoterRow[],
+    area: string,
+    sourcePdfName: string,
+    shouldAutoDownload: boolean
+  ) => {
+    if (!rows.length) return null;
+    const baseName =
+      sourcePdfName.replace(/\.pdf$/i, "").trim() || "voter-list";
+    const built = buildVoterExcelBlob({
+      rows,
+      area,
+      filename: `${baseName}.xlsx`,
+      includePageNumber: true,
+      includeAreaRow: true,
+    });
+    const sizeLabel =
+      built.sizeBytes >= 1024 * 1024
+        ? `${(built.sizeBytes / (1024 * 1024)).toFixed(2)} MB`
+        : `${Math.max(1, Math.round(built.sizeBytes / 1024))} KB`;
+
+    if (shouldAutoDownload) {
+      triggerBlobDownload(built.blob, built.filename);
+    }
+
+    const meta = {
+      blob: built.blob,
+      filename: built.filename,
+      sizeLabel,
+      rowCount: rows.length,
+      downloaded: shouldAutoDownload,
+    };
+    setConvertedExcel(meta);
+    return meta;
+  };
+
   // Local browser decoding using pdf.js operator list + CID mapping (zero AI calls)
-  const runExtractAllPages = async (doc: LoadedPdfDocument) => {
+  const runExtractAllPages = async (
+    doc: LoadedPdfDocument,
+    sourcePdfName?: string
+  ) => {
     const pageCount = doc.numPages;
     if (!pageCount) return;
 
     setErrorMsg("");
     setStatusMsg("");
+    setConvertedExcel(null);
     setIsRunning(true);
     abortRef.current = false;
 
@@ -384,9 +438,20 @@ export function PdfExtractorPanel({
       setStatusMsg(
         `লোকাল ডিকোডিং থামানো হয়েছে — ${enToBnDigits(mergedRows.length)} জন ভোটার পাওয়া গেছে (কোনো AI কল হয়নি)।`
       );
-    } else if (failedCount > 0 || unknownCidPageCount > 0) {
+      return;
+    }
+
+    // Auto-convert decoded voters to an Excel (.xlsx) workbook ready for slips
+    const converted = buildAndStoreConvertedExcel(
+      mergedRows,
+      voterArea,
+      sourcePdfName || fileName,
+      autoExcelDownload
+    );
+
+    if (failedCount > 0 || unknownCidPageCount > 0) {
       const parts = [
-        `লোকালি ${enToBnDigits(pageCount)} পাতা থেকে মোট ${enToBnDigits(mergedRows.length)} জন ভোটার পাওয়া গেছে।`,
+        `লোকালি ${enToBnDigits(pageCount)} পাতা থেকে মোট ${enToBnDigits(mergedRows.length)} জন ভোটার Excel-এ রূপান্তর হয়েছে।`,
       ];
       if (unknownCidPageCount > 0) {
         parts.push(
@@ -399,10 +464,15 @@ export function PdfExtractorPanel({
       setStatusMsg(parts.join(" "));
     } else {
       setStatusMsg(
-        `সবগুলো ${enToBnDigits(pageCount)} পাতা লোকালি ডিকোড হয়েছে — মোট ${enToBnDigits(mergedRows.length)} জন ভোটার${
+        `সবগুলো ${enToBnDigits(pageCount)} পাতা অটোমেটিক Excel-এ (${converted?.filename ?? "voter-list.xlsx"}) রূপান্তর হয়েছে — মোট ${enToBnDigits(mergedRows.length)} জন ভোটার ভোটার স্লিপের জন্য প্রস্তুত${
           dupCount > 0 ? ` (${enToBnDigits(dupCount)}টি ডুপ্লিকেট সারি শনাক্ত)` : ""
-        }। কোনো AI কল হয়নি।`
+        }।`
       );
+      if (mergedRows.length > 0) {
+        setTimeout(() => {
+          onOpenSlips();
+        }, 700);
+      }
     }
   };
 
@@ -525,6 +595,9 @@ export function PdfExtractorPanel({
     }
 
     setIsRunning(false);
+    if (succeeded > 0 && currentRows.length > 0) {
+      buildAndStoreConvertedExcel(currentRows, currentArea, fileName, false);
+    }
     setStatusMsg(
       `ঐচ্ছিক AI পড়া শেষ: ${enToBnDigits(succeeded)}টি পাতা সফল${
         failed > 0 ? `, ${enToBnDigits(failed)}টি ব্যর্থ` : ""
@@ -628,6 +701,35 @@ export function PdfExtractorPanel({
     }
   };
 
+  const handleExportFilteredExcel = () => {
+    if (!visibleRows.length) return;
+    const baseName = fileName
+      ? fileName.replace(/\.(pdf|xlsx|xls|csv|tsv|txt)$/i, "").trim()
+      : "voter-list";
+    const exportFilename = `${baseName || "voter-list"}${
+      hasActiveFilter ? "-filtered" : ""
+    }.xlsx`;
+    const hasPageNumbers = visibleRows.some(
+      (r) => typeof r.pageNumber === "number" && r.pageNumber > 0
+    );
+
+    exportVotersToExcel({
+      rows: visibleRows,
+      area: voterArea,
+      filename: exportFilename,
+      selectedFields: ALL_STANDARD_FIELDS,
+      selectedCustomColumns: customColumns,
+      includePageNumber: hasPageNumbers,
+      includeAreaRow: false,
+    });
+
+    setStatusMsg(
+      `${exportFilename} ফাইলে ${enToBnDigits(visibleRows.length)} জন ${
+        hasActiveFilter ? "ফিল্টারকৃত " : ""
+      }ভোটারের তালিকা সঠিক কলাম হেডারসহ এক্সপোর্ট হয়েছে।`
+    );
+  };
+
   const donePages = pageStates.filter((p) => p.status === "done").length;
 
   return (
@@ -686,7 +788,17 @@ export function PdfExtractorPanel({
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-3 shrink-0">
+            <label className="inline-flex items-center gap-1.5 text-xs text-[#3b4740] cursor-pointer select-none whitespace-nowrap">
+              <input
+                type="checkbox"
+                checked={autoExcelDownload}
+                onChange={(e) => setAutoExcelDownload(e.target.checked)}
+                className="accent-[#0b6b3a]"
+              />
+              অটো Excel ডাউনলোড
+            </label>
+
             <button
               type="button"
               disabled={isRunning || isLoadingFile}
@@ -924,6 +1036,53 @@ export function PdfExtractorPanel({
           </div>
         ) : null}
 
+        {convertedExcel && !isRunning ? (
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#bbf7d0] bg-[#f0fdf4] px-3.5 py-2.5 text-xs text-[#166534]">
+            <div className="flex items-center gap-2 min-w-0">
+              <FileSpreadsheet className="w-4 h-4 shrink-0 text-[#0b6b3a]" />
+              <div className="min-w-0">
+                <span className="font-semibold break-all">
+                  {convertedExcel.filename}
+                </span>
+                <span className="mx-1.5 text-[#526058]">·</span>
+                <span className="tabular-nums">
+                  {enToBnDigits(convertedExcel.rowCount)} জন ভোটার
+                </span>
+                <span className="mx-1.5 text-[#526058]">·</span>
+                <span className="tabular-nums">{convertedExcel.sizeLabel}</span>
+                <span className="ml-2 font-medium text-[#0b6b3a]">
+                  {convertedExcel.downloaded
+                    ? "✓ Excel ডাউনলোড হয়েছে ও স্লিপ প্রস্তুত"
+                    : "✓ Excel তৈরি হয়েছে ও স্লিপ প্রস্তুত"}
+                </span>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() =>
+                  triggerBlobDownload(
+                    convertedExcel.blob,
+                    convertedExcel.filename
+                  )
+                }
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#0b6b3a] bg-white text-[#0b6b3a] text-xs font-medium hover:bg-[#eff7f2] whitespace-nowrap"
+              >
+                <Download className="w-3.5 h-3.5" />
+                Excel ডাউনলোড
+              </button>
+              <button
+                type="button"
+                onClick={onOpenSlips}
+                className="px-3 py-1.5 rounded-lg bg-[#0b6b3a] text-white text-xs font-medium hover:bg-[#09552e] whitespace-nowrap"
+              >
+                ভোটার স্লিপ দেখুন ↓
+              </button>
+            </div>
+          </div>
+        ) : null}
+
         {statusMsg ? (
           <div className="mt-3 text-xs font-medium text-[#0b6b3a]">
             {statusMsg}
@@ -1028,6 +1187,7 @@ export function PdfExtractorPanel({
                       setPdfDoc(null);
                       setPageStates([]);
                       setCurrentThumb("");
+                      setConvertedExcel(null);
                       setFileName("");
                       setTotalPages(0);
                       setStatusMsg("তালিকা খালি করা হয়েছে।");
@@ -1312,6 +1472,19 @@ export function PdfExtractorPanel({
                     কাস্টম কলাম
                   </button>
                 )}
+
+                <button
+                  type="button"
+                  disabled={!visibleRows.length}
+                  onClick={handleExportFilteredExcel}
+                  title="বর্তমান টেবিলে দেখানো ভোটার তালিকা সঠিক কলাম হেডারসহ Excel (.xlsx) ফাইলে ডাউনলোড করুন"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0b6b3a] text-white text-xs font-medium hover:bg-[#09552e] disabled:opacity-40 whitespace-nowrap tabular-nums"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5" />
+                  {hasActiveFilter
+                    ? `ফিল্টারকৃত Excel (${enToBnDigits(visibleRows.length)})`
+                    : `Excel ডাউনলোড (${enToBnDigits(visibleRows.length)})`}
+                </button>
               </div>
             </div>
 
