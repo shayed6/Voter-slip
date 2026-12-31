@@ -413,7 +413,8 @@ function reorderBengaliTokens(input: CidToken[]): string {
       if (clusterEnd > idx + 1) {
         const [vowel] = tokens.splice(idx, 1);
         tokens.splice(clusterEnd - 1, 0, vowel);
-        // Do not advance past the shifted cluster start so stacked signs work too
+        // Advance past the relocated vowel so it is not pushed again past later consonants
+        idx = clusterEnd;
         continue;
       }
     }
